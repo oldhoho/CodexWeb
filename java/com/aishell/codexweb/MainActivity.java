@@ -391,8 +391,9 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** Message action row: hand text to the system share sheet (WeChat,
-         *  Notes, etc.). Runs on the UI thread; chooser keeps the app alive. */
+        /** Message action row: short text to the system share sheet. Returns
+         *  a real result to the page via window.__cxShareResult so the UI never
+         *  claims success before the chooser actually opened. */
         @JavascriptInterface
         public void shareText(final String text) {
             ui.post(() -> {
@@ -401,10 +402,61 @@ public class MainActivity extends Activity {
                     send.setType("text/plain");
                     send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
                     startActivity(Intent.createChooser(send, "分享到"));
+                    shareDone(true, "已调起系统分享");
                 } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "无法调起系统分享", Toast.LENGTH_SHORT).show();
+                    shareDone(false, "无法调起系统分享：" + safeMsg(e));
                 }
             });
+        }
+
+        /** v91: large payloads (diagnostic export) go through a content:// URI
+         *  backed by a file under filesDir/exports. A 150+ KB EXTRA_TEXT rides
+         *  the Binder transaction and silently fails in many share targets. */
+        @JavascriptInterface
+        public void shareBundle(final String text) {
+            ui.post(() -> {
+                OutputStream out = null;
+                try {
+                    File dir = new File(getFilesDir(), "exports");
+                    if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir exports failed");
+                    // keep only the newest 3 exports so the dir cannot grow unbounded
+                    File[] old = dir.listFiles((d, n) -> n != null && n.startsWith("diag-") && n.endsWith(".json"));
+                    if (old != null) {
+                        java.util.Arrays.sort(old, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                        for (int i = 3; i < old.length; i++) old[i].delete();
+                    }
+                    String name = "diag-" + System.currentTimeMillis() + ".json";
+                    File f = new File(dir, name);
+                    out = new FileOutputStream(f);
+                    out.write((text == null ? "" : text).getBytes("UTF-8"));
+                    out.close();
+                    out = null;
+
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("application/json");
+                    send.putExtra(Intent.EXTRA_STREAM, ExportFileProvider.uriFor(name));
+                    send.putExtra(Intent.EXTRA_SUBJECT, "CodexWeb 实机诊断数据");
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(send, "分享诊断数据"));
+                    shareDone(true, "已调起系统分享（文件 " + (f.length() / 1024) + " KB）");
+                    appendLog("share bundle " + name + " " + f.length() + "B");
+                } catch (Exception e) {
+                    shareDone(false, "无法调起系统分享：" + safeMsg(e));
+                    appendLog("share bundle failed: " + safeMsg(e));
+                } finally {
+                    if (out != null) try { out.close(); } catch (IOException ignored) {}
+                }
+            });
+        }
+
+        private void shareDone(boolean ok, String msg) {
+            web.evaluateJavascript("window.__cxShareResult && window.__cxShareResult("
+                    + ok + "," + JSONObject.quote(msg) + ")", null);
+        }
+
+        private String safeMsg(Exception e) {
+            String m = e.getMessage();
+            return (m == null || m.isEmpty()) ? e.toString() : m;
         }
     }
 

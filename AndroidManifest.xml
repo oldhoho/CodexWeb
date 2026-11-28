@@ -49,6 +49,15 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- v91: share the scrubbed diagnostic bundle as a granted content://
+             URI instead of a 150+ KB EXTRA_TEXT that silently fails in Binder.
+             Not exported: only this app holds the grant handed to the chooser. -->
+        <provider
+            android:name=".ExportFileProvider"
+            android:authorities="com.aishell.codexweb.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- Shizuku hands its privileged binder to us at app start. The
              permission is granted to shell but not normal apps. -->
         <provider

@@ -4793,6 +4793,7 @@ def async_exec_worker(job, timeout):
 # from the WebView for offline analysis. Intent EXTRA_TEXT travels through
 # Binder, so keep the whole payload well under 1 MB (chars, not tokens).
 EXPORT_CHAR_BUDGET = 260000
+LITE_CHAR_BUDGET = 24000        # v91 one-tap share: stays well under Binder limits
 EXPORT_FULL_TURNS = 24          # newest turns keep event/reasoning detail
 EXPORT_EVENT_ITEMS = 80
 EXPORT_LOG_LINES = 200
@@ -4886,17 +4887,57 @@ def _export_turn(rec, full):
     return item
 
 
-def export_bundle():
+def export_ctx_state(sid, count=None):
+    """v91: compact / CTX lifecycle diagnostic for one session.
+
+    This is the data needed to answer 'has compaction fired?' without shipping
+    the whole transcript: covered anchor, topic-card lifecycle (incl. P2a
+    archived count), and the pending restore / dismissed suggestion state.
+    """
+    snap = read_compact_snap(sid)
+    covered = int(snap.get("covered", 0) or 0)
+    cards = read_topic_cards(sid).get("cards", [])
+    states = {"active": 0, "archived": 0}
+    for c in cards:
+        if isinstance(c, dict):
+            s = str(c.get("status") or "active")
+            states[s] = states.get(s, 0) + 1
+    restore = read_restore(sid)
+    try:
+        with open(dismissed_path(sid), encoding="utf-8") as f:
+            dismissed = len(json.load(f).get("turns", []))
+    except (OSError, ValueError, TypeError, Bad):
+        dismissed = 0
+    return {
+        "covered": covered,
+        "capture_chars": len(str(snap.get("text") or "")),
+        "turns": count,
+        "raw_tail_turns": max(0, (count or 0) - covered),
+        "topic_cards": states,
+        "p2_enabled": CTX_P2_ENABLED,
+        "pending_restore": bool(restore),
+        "dismissed_suggestions": dismissed,
+    }
+
+
+def export_bundle(lite=False):
     """Build a size-capped, secret-scrubbed diagnostic bundle.
 
     Newest turns get full event detail; older ones keep text + usage so cache
     and search regressions remain measurable without shipping the whole log.
+
+    lite=True produces a ~10-25 KB bundle for the one-tap share: config values
+    are reduced to counts/keys, secrets/persona/worklog/attachments are dropped,
+    and only the newest turn per session plus compact/CTX state is kept. It is
+    purpose-built to fit reliably through the system share sheet and to answer
+    the 'did compaction fire / is the cache hitting' questions.
     """
     cfg = read_config()
     sec = sec_state()
     sec_tail = sec_recent_worklog()
     bundle = {
         "format": "codexweb-diagnostics-v1",
+        "variant": "lite" if lite else "full",
         "exported_at": int(time.time()),
         "app_version": _export_version(),
         "backend": {"port": PORT, "root": ROOT},
@@ -4918,6 +4959,16 @@ def export_bundle():
         "log_tail": _export_log_tail(),
         "sessions": [],
     }
+    if lite:
+        # Trim the heavy, non-diagnostic sections. Keep only reporters that
+        # answer compaction/cache/CTX questions; never weaken scrubbing.
+        cfg_conf = bundle["config"]["config"]
+        bundle["config"]["config"] = {"mode_keys": sorted(
+            k for k in cfg_conf.keys()) if isinstance(cfg_conf, dict) else []}
+        bundle["skills"] = {"count": len(bundle["skills"]) if isinstance(bundle["skills"], list) else 0}
+        bundle["secretary"] = {"meta": bundle["secretary"]["meta"]}
+        bundle["log_tail"] = bundle["log_tail"][-40:]
+        bundle.pop("root", None)
     # list_sessions() sorts by id; within the same minute the random suffix can
     # invert recency. Export by mtime so the newest session always wins budget.
     sessions = sorted(list_sessions(), key=lambda s: s.get("mtime", 0), reverse=True)
@@ -4938,10 +4989,23 @@ def export_bundle():
                "pinned": s.get("pinned"), "mode": s.get("mode"),
                "mtime": s.get("mtime"), "turn_count": count,
                "memory": _export_clip(read_memory(sid), 4000), "turns": []}
-        for rec in reversed(list_context(sid, limit=min(count, 400))):
-            item = _export_turn(rec, full_left > 0)
+        row["ctx"] = export_ctx_state(sid, count)
+        if lite:
+            row.pop("memory", None)
+        # lite: one newest turn per session, trimmed to the fields that show
+        # cache/usage/injections. Full export keeps the normal budget.
+        turn_limit = 1 if lite else min(count, 400)
+        for rec in reversed(list_context(sid, limit=turn_limit)):
+            item = _export_turn(rec, full_left > 0 and not lite)
+            if lite:
+                for k in ("effective_prompt", "system_prompt", "sources"):
+                    item.pop(k, None)
+                item["user_input"] = _export_clip(item.get("user_input"), 600)
+                item["prompt_sent"] = _export_clip(item.get("prompt_sent"), 600)
+                item["assistant_msg"] = _export_clip(item.get("assistant_msg"), 600)
             size = len(json.dumps(item, ensure_ascii=False))
-            if used + size > EXPORT_CHAR_BUDGET:
+            budget = LITE_CHAR_BUDGET if lite else EXPORT_CHAR_BUDGET
+            if used + size > budget:
                 truncated = True
                 break
             used += size
@@ -5107,7 +5171,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method, path, q):
         if path == "/api/export" and method == "GET":
-            return self.send_json(export_bundle())
+            return self.send_json(export_bundle(lite=q.get("lite", [""])[0] in ("1", "true", "yes")))
         if path == "/api/sessions" and method == "GET":
             return self.send_json({"sessions": list_sessions()})
         if path == "/api/sessions" and method == "POST":
