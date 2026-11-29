@@ -1535,6 +1535,10 @@ def save_context(job):
             # must replay `server_tool_calls` (kind/signature) to keep read
             # pages in context. Reasoning is deliberately NOT included.
             "assistant_msg": ctx.get("assistant_msg") or {},
+            # v102 wire-marked: raw reply incl. ⟦CTX⟧, replayed in later turns
+            # so the output-end cache unit and marker-emission pattern stay
+            # intact. UI / ctx_meta keep using the stripped assistant_msg.
+            "assistant_msg_wire": ctx.get("assistant_msg_wire") or {},
             "attachments": ctx.get("attachments", []),
             "injections": ctx.get("injections", []),
             # `stream` is only for live UI; the final `message` is authoritative
@@ -2172,6 +2176,14 @@ class Runner:
             self._finish(job, 1, msg)
             return
         text = "".join(full)
+        # v102 wire-marked: keep the model's raw generated output (incl. the
+        # trailing ⟦CTX⟧ marker) BEFORE any stripping. DeepSeek persists a
+        # cache unit at the OUTPUT end too, so replaying the exact bytes the
+        # model produced -- not the UI-stripped text -- keeps that prefix.
+        # Real-API probe: replaying stripped text taught the model "user keeps
+        # demanding the marker but the assistant never emits it" and cut the
+        # marker rate 98.8%->90.5%; replaying raw restored 100% at 86% cache.
+        raw_text = text
         # Secretary: strip ⟦LOG⟧/⟦NOTE⟧ markers from the visible/persisted reply
         # and append their bodies to the material files. Clean text is what
         # enters the cached prefix on later turns -- no directives leak in.
@@ -2198,6 +2210,13 @@ class Runner:
         if server_tool_calls:
             amsg["server_tool_calls"] = server_tool_calls
         ctx["assistant_msg"] = amsg
+        # v102 wire-marked: persist the raw reply (marker included) in a SEPARATE
+        # field used only for cache replay. The visible bubble, ctx_meta parsing
+        # and the review page still read the stripped `assistant_msg`, so no
+        # directive ever leaks to the UI. Non-managed modes have no marker and
+        # store nothing extra (amsg is already byte-identical to raw_text).
+        if ctx_managed and not is_secretary and raw_text != text:
+            ctx["assistant_msg_wire"] = {"content": raw_text}
         if job["stop"].is_set():
             # User stopped the stream. Keep any partial reply so this turn is
             # recorded and the session does not look "lost"; finish cleanly so
@@ -4759,6 +4778,25 @@ def replay_user_text(t):
                or t.get("effective_prompt") or t.get("user_input") or "").strip()
 
 
+def replay_assistant_text(t):
+    """Assistant bytes to replay (v102 wire-marked).
+
+    `assistant_msg_wire` holds the model's raw reply INCLUDING the trailing
+    ⟦CTX⟧ marker. Replaying the UI-stripped text instead made the model see a
+    "user keeps demanding the marker / assistant never emits it" pattern and
+    cut the live marker rate 98.8% -> 90.5% (real API, 84 samples). The raw
+    bytes restore 100% emission and also match DeepSeek's output-end cache
+    unit. Older records without the field fall back to the stripped text.
+    """
+    if not isinstance(t, dict):
+        return ""
+    wire = t.get("assistant_msg_wire")
+    if isinstance(wire, dict) and str(wire.get("content") or ""):
+        return str(wire["content"])
+    a = t.get("assistant_msg")
+    return str(a.get("content") or "") if isinstance(a, dict) else ""
+
+
 def build_cacheable_context(sid, caps, with_reminder=False, system_prompt="",
                             instructions=None, web_search_capable=False,
                             ctx_contract=False):
@@ -4832,7 +4870,9 @@ def build_cacheable_context(sid, caps, with_reminder=False, system_prompt="",
     def replay_chars(t):
         """Budget the SAME bytes we replay, including web-tool state."""
         a = t.get("assistant_msg") if isinstance(t.get("assistant_msg"), dict) else {}
-        ans = str(a.get("content") or "")
+        # v102: wire-marked raw reply is what actually gets replayed; budget it
+        # so a re-anchor is triggered by the same byte count the API sees.
+        ans = replay_assistant_text(t)
         if not ans:
             for e in (t.get("events") or []):
                 if e.get("event") == "message" and isinstance(e.get("data"), dict):
@@ -4909,7 +4949,8 @@ def build_cacheable_context(sid, caps, with_reminder=False, system_prompt="",
                     previous_reminder = rm["content"]
             raw_msgs.append({"role": "user", "content": u[:12000]})
         aorig = t.get("assistant_msg") if isinstance(t.get("assistant_msg"), dict) else {}
-        ans = str(aorig.get("content") or "")
+        # v102: prefer the raw reply (marker included) for the cache unit.
+        ans = replay_assistant_text(t)
         if not ans:  # legacy records: derive from UI events (best effort)
             for e in (t.get("events") or []):
                 if e.get("event") == "message" and isinstance(e.get("data"), dict):
