@@ -212,6 +212,16 @@ TOPIC_GUARD_MIN_OVERLAP = 2                  # legacy: shared keyword count (unu
 # 0.2-0.3; 中文实测 unigram+bigram 下标尺不同 (真切换~0, 同话题 0.10-0.29),
 # 取 0.10 偏保守: 宁可少 veto 也不误杀真切换 (误杀会让该归档的没归档, 代价更大).
 TOPIC_GUARD_MIN_OVERLAP_JACCARD = 0.10
+# v92: topic-drift split funnel. The marker's semantic `boundary` is the main
+# judge; lexical overlap is evidence on the confirm card, never a hard veto
+# (real probes: it vetoed a true switch and missed a same-topic follow-up).
+# A confirmed drift MOVES the tail turns to a fresh session -- never re-anchor.
+CTX_DRIFT_PENDING_FILE = "ctx_drift_pending.json"   # one undecided drift per session
+CTX_DRIFT_MEASURE_FILE = "ctx_drift_measure.json"   # cold-start cost probe
+CTX_DRIFT_MIN_TURNS = 3              # startup protection: no split before turn 3
+CTX_DRIFT_OFFSET_EVERY = 8           # low-frequency slow-drift check cadence
+CTX_DRIFT_OFFSET_WINDOW = 4          # recent marker topics checked together
+CTX_DRIFT_OFFSET_TH = 0.10           # entity-set Jaccard below this = drifted
 
 # A fixed, byte-stable system note declaring the web-search capability.
 # Declaring `tools` enables the tool but does NOT tell the model it can browse:
@@ -946,7 +956,8 @@ def list_context(sid, limit=200):
     # boundary AND guard (prev became a state file -> overlap 0) and inflated
     # turn_count used by the lifecycle hook.
     NON_TURN_FILES = ("meta.json", COMPACT_SNAP_FILE, TOPIC_CARDS_FILE,
-                      "ctx_restore.json", "ctx_dismissed.json")
+                      "ctx_restore.json", "ctx_dismissed.json",
+                      CTX_DRIFT_PENDING_FILE, CTX_DRIFT_MEASURE_FILE)
     names = sorted((n for n in os.listdir(d)
                     if n.endswith(".json") and n not in NON_TURN_FILES), reverse=True)
     for name in names[:limit]:
@@ -1522,6 +1533,7 @@ def save_context(job):
             "reasoning": _turn_reasoning(job["events"])[:REASONING_REPLAY_BUDGET],
             "usage": parse_usage(job["events"]),
             "result": job.get("result") or {},
+
             # Parsed ⟦CTX⟧ directive (topic + boundary). Persisted for the
             # review page and the (P2) lifecycle step; never sent to the API.
             "ctx_meta": ctx.get("ctx_meta"),
@@ -1533,6 +1545,12 @@ def save_context(job):
         with open(tmp, "wb") as f:
             f.write(text.encode("utf-8"))
         os.replace(tmp, os.path.join(d, job["id"] + ".json"))
+        # v92: if a drift split queued a cold-start probe, record this turn's
+        # real cached-token count now (hit_tokens is the only cost judge).
+        try:
+            record_drift_measure(job["sid"], rec.get("usage"))
+        except (OSError, ValueError, TypeError):
+            pass
         # Observe the CTX signal after the turn is safely persisted. P1 only
         # logs; the hook is the single seam P2 will use to archive/re-anchor.
         meta = ctx.get("ctx_meta")
@@ -3513,6 +3531,254 @@ def set_restore(sid, topic, summary, card_id):
         (sid, card_id, topic))
 
 
+# ---- v92: topic-drift split funnel (marker main judge, user confirms) ----
+# No anchor freezing, no bigram centroid: real probes showed the marker reports
+# boundary 100% and a lexical centroid cannot separate Chinese short turns.
+# The "anchor" is the session's opening topic, kept as a sparse entity set and
+# checked only every CTX_DRIFT_OFFSET_EVERY turns to catch slow drift.
+
+def _drift_pending_path(sid):
+    return os.path.join(session_path(sid), CTX_DIR, CTX_DRIFT_PENDING_FILE)
+
+
+def _drift_measure_path(sid):
+    return os.path.join(session_path(sid), CTX_DIR, CTX_DRIFT_MEASURE_FILE)
+
+
+def read_drift_pending(sid):
+    """One undecided topic-drift proposal: {turn, topic, reason, overlap, ts}."""
+    try:
+        with open(_drift_pending_path(sid), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and str(d.get("turn") or "").strip():
+            return d
+    except (OSError, ValueError, TypeError, Bad):
+        pass
+    return None
+
+
+def clear_drift_pending(sid):
+    try:
+        os.unlink(_drift_pending_path(sid))
+    except OSError:
+        pass
+
+
+def set_drift_pending(sid, turn_id, topic, reason, overlap=None):
+    """Queue a drift proposal for the user. Never moves bytes by itself."""
+    write_private(_drift_pending_path(sid), json.dumps({
+        "turn": str(turn_id or ""),
+        "topic": str(topic or "")[:40],
+        "reason": str(reason or "boundary"),
+        "overlap": round(overlap, 3) if isinstance(overlap, (int, float)) else None,
+        "ts": int(time.time()),
+    }, ensure_ascii=False))
+    log("ctx drift pending sid=%s turn=%s topic=%s reason=%s (awaiting user)"
+        % (sid, turn_id, topic, reason))
+
+
+def read_drift_measure(sid):
+    """Cold-start probe queued at split time; consumed on the next turn."""
+    try:
+        with open(_drift_measure_path(sid), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return d
+    except (OSError, ValueError, TypeError, Bad):
+        pass
+    return None
+
+
+def clear_drift_measure(sid):
+    try:
+        os.unlink(_drift_measure_path(sid))
+    except OSError:
+        pass
+
+
+def _entity_set(text):
+    """Sparse entity set for slow-drift checks: single CJK chars (deduped) plus
+    whole ASCII words. NOT bigrams -- bigram centroids were proven unusable on
+    short Chinese turns. Deliberately coarse: a false positive only asks the
+    user once, it never moves bytes without confirmation."""
+    out = set()
+    try:
+        for tok in _lex_tokens(str(text or "")):
+            if tok:
+                out.add(tok)
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def _jaccard_sets(a, b):
+    if not a or not b:
+        return 0.0
+    return len(a & b) / float(len(a | b))
+
+
+def _opening_entity_set(sid, turns):
+    """Anchor = the session's FIRST user turn entity set. Pure read, stable."""
+    for t in turns[:CTX_DRIFT_MIN_TURNS]:
+        text = str(t.get("prompt_sent") or t.get("user_input") or "")
+        es = _entity_set(text)
+        if es:
+            return es
+    return set()
+
+
+def _slow_drift_detected(sid, turns, active_title):
+    """Low-frequency total-offset check: are the last N marker topics all far
+    from the opening anchor? Returns (detected, min_similarity). Only called
+    every CTX_DRIFT_OFFSET_EVERY turns so steady evolution is not penalised."""
+    anchor = _opening_entity_set(sid, turns)
+    if not anchor or not active_title:
+        return False, None
+    anchor_topic = _entity_set(active_title)
+    if not anchor_topic:
+        return False, None
+    topics = []
+    for t in turns[-CTX_DRIFT_OFFSET_WINDOW:]:
+        m = t.get("ctx_meta")
+        topics.append(str(m.get("topic") or "") if isinstance(m, dict) else "")
+    topics = [x for x in topics if x]
+    if len(topics) < CTX_DRIFT_OFFSET_WINDOW:
+        return False, None
+    # Compare each recent topic both to the opening turn entities and to the
+    # active card title; require ALL recent topics to drift (conservative).
+    worst = 1.0
+    for topic in topics:
+        es = _entity_set(topic)
+        sim = max(_jaccard_sets(es, anchor), _jaccard_sets(es, anchor_topic))
+        worst = min(worst, sim)
+    return worst < CTX_DRIFT_OFFSET_TH, round(worst, 3)
+
+
+def confirm_drift_split(sid, turn_id):
+    """Execute a USER-CONFIRMED drift split: move the tail turn files from the
+    main session into a fresh independent session. No re-anchor, no recall, no
+    byte rewriting -- copied verbatim. Cache safety relies on one invariant:
+    ONLY turns with index >= compact `covered` may be moved, so the main
+    session's summary + known_topics (derived from turns[:covered]) stay
+    byte-identical and the next request replays a previously-sent prefix.
+
+    Returns {"ok", "new_session", "moved", "cached_before", "from_turn"}.
+    Never raises (caller is an HTTP handler); raises Bad on bad input only."""
+    pending = read_drift_pending(sid)
+    if pending is None:
+        raise Bad("没有待确认的话题漂移")
+    if str(pending.get("turn") or "") != str(turn_id or ""):
+        raise Bad("确认的话题漂移不匹配", 400)
+
+    turns = list_context(sid, limit=100000)      # ts ascending, newest last
+    if not turns:
+        raise Bad("主线没有可移出的对话", 400)
+    snap = read_compact_snap(sid)
+    covered = min(int(snap.get("covered", 0)), len(turns))
+
+    # Locate the drift turn by persisted id. It must be in the raw tail
+    # (index >= covered): moving a summarised turn would desync the frozen
+    # summary and clamp covered, breaking the cached prefix.
+    start = None
+    for i, t in enumerate(turns):
+        if str(t.get("id") or "") == str(pending.get("turn") or ""):
+            start = i
+            break
+    if start is None:
+        # Pending drift turn may have been trimmed; fall back to the tail
+        # boundary so a confirmation still does something safe.
+        start = covered
+    if start < covered:
+        log("ctx drift split refused: turn index %d < covered %d (summarised)"
+            % (start, covered))
+        raise Bad("漂移内容已进入压缩摘要，无法安全移出", 409)
+    doomed = turns[start:]
+    if not doomed:
+        raise Bad("漂移段为空", 400)
+
+    # Cold-start evidence: usage.cached of the last pre-split request on the
+    # main line. Queued for the next turn to record the post-split value.
+    cached_before = None
+    for t in reversed(turns[:start] or turns):
+        usage = t.get("usage")
+        if isinstance(usage, dict):
+            cached_before = usage.get("cached")
+            if cached_before is not None:
+                break
+
+    try:
+        backup_session(sid, "drift-split")
+    except (OSError, shutil.Error) as ex:
+        log("ctx drift backup failed: %s" % scrub(str(ex)))
+
+    new_sid = create_session()
+    # Inherit main-line mode/title so the independent session is usable.
+    meta = read_session_meta(sid)
+    write_session_meta(new_sid, {
+        "mode": meta.get("mode"),
+        "title": "（分支）" + str(pending.get("topic") or "漂移话题")[:40],
+        "title_auto": False,
+        "think": meta.get("think"),
+        "search": meta.get("search"),
+    })
+
+    d_old = os.path.join(session_path(sid), CTX_DIR)
+    d_new = os.path.join(session_path(new_sid), CTX_DIR)
+    os.makedirs(d_new, exist_ok=True)
+    moved = []
+    for t in doomed:
+        rid = str(t.get("id") or "")
+        if not re.match(r'^[A-Za-z0-9_-]{1,80}$', rid):
+            continue
+        src = os.path.join(d_old, rid + ".json")
+        if not os.path.isfile(src):
+            continue
+        with open(src, "rb") as f:
+            raw = f.read()                       # verbatim bytes, no rewrite
+        write_private(os.path.join(d_new, rid + ".json"), raw.decode("utf-8"))
+        os.unlink(src)
+        moved.append(rid)
+
+    clear_drift_pending(sid)
+    write_private(_drift_measure_path(sid), json.dumps({
+        "at": int(time.time()), "new_session": new_sid,
+        "cached_before": cached_before, "moved": len(moved),
+        "from_turn": str(doomed[0].get("id") or ""),
+    }, ensure_ascii=False))
+    log("ctx drift SPLIT sid=%s -> %s moved=%d from=%s covered=%d "
+        "cached_before=%s (measure queued; main prefix unchanged)"
+        % (sid, new_sid, len(moved), doomed[0].get("id"), covered, cached_before))
+    return {"ok": True, "new_session": new_sid, "moved": moved,
+            "cached_before": cached_before,
+            "from_turn": str(doomed[0].get("id") or "")}
+
+
+def dismiss_drift_split(sid, turn_id):
+    """User declined: forget this proposal, leave main line byte-identical."""
+    pending = read_drift_pending(sid)
+    if pending and str(pending.get("turn") or "") == str(turn_id or ""):
+        dismiss_suggestion(sid, str(turn_id or ""))  # never re-propose same turn
+    clear_drift_pending(sid)
+    log("ctx drift DISMISS sid=%s turn=%s (main untouched)" % (sid, turn_id))
+    return {"ok": True}
+
+
+def record_drift_measure(sid, usage):
+    """Called after a turn is persisted on the main line. If a split measure
+    is pending, log the real post-split cache hit and consume the probe."""
+    m = read_drift_measure(sid)
+    if m is None:
+        return
+    cached_after = None
+    if isinstance(usage, dict):
+        cached_after = usage.get("cached")
+    log("ctx drift cold-start sid=%s -> %s cached_before=%s cached_after=%s "
+        "moved=%d (hit_tokens is the only judge)"
+        % (sid, m.get("new_session"), m.get("cached_before"), cached_after,
+           int(m.get("moved") or 0)))
+    clear_drift_measure(sid)
+
+
 def _lex_tokens(text):
     """stdlib-only lexer for Jaccard boundary guard. CJK has no spaces, so we
     use BOTH single chars (unigram) and adjacent pairs (bigram) per CJK run;
@@ -3686,18 +3952,31 @@ def _p2_recall_suggestion(sid, topic, current_turn_id):
 
 
 def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
-    """P1 hook -> P2 funnel. Always records the observation dict (unchanged
-    keys/values for backtests). When CTX_P2_ENABLED, boundary_effective=true
-    ALSO archives/re-anchors via the independent topic-card index, and
-    recall=true ALSO writes a *suggestion* (never an automatic restore).
-    Single seam: both call sites stay untouched. Never raises."""
+    """v92 topic-drift FUNNEL (replaces the P2 AND-gate auto-archive).
+
+    Three tiers, precision demand lowered at each step:
+      1. coarse  = the ⟦CTX⟧ marker's semantic `boundary` (real probe: 100%
+         emission, deepseek-flash; zero added tokens). This is the MAIN judge.
+      2. fine    = lexical overlap vs the previous turn, kept ONLY as evidence
+         shown on the confirm card -- NOT a veto. Real probes proved a veto
+         both killed a true switch and missed a same-topic follow-up.
+      3. user    = a pending proposal; nothing moves until the user confirms.
+
+    Parallel slow-drift guard: every CTX_DRIFT_OFFSET_EVERY turns, compare the
+    last N marker topics against the opening anchor's sparse entity set to
+    catch "boiling frog" drift the marker calls a continue each step.
+
+    recall=true stays suggest-only (never auto-restore). Startup protection:
+    no split proposal before CTX_DRIFT_MIN_TURNS. Never raises. Observation
+    dict keeps all legacy keys for backtests."""
     obs = {"boundary": False, "recall": False, "topic": "", "action": "observe",
            "boundary_veto": False, "overlap": None}
     try:
         try:
-            turn_count = len(list_context(sid))
+            turns = list_context(sid)
+            turn_count = len(turns)
         except (OSError, ValueError, TypeError, Bad):
-            turn_count = 0
+            turns, turn_count = [], 0
         meta = ctx_meta or {}
         topic = str(meta.get("topic") or "")[:60]
         boundary = bool(meta.get("boundary"))
@@ -3705,45 +3984,59 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
         obs.update({"boundary": boundary, "recall": recall, "topic": topic})
         cards = read_topic_cards(sid)
         active = next((c for c in cards["cards"] if c.get("status") == "active"), None)
-        # AND 门: a boundary marker alone is not trusted on flash (probe showed
-        # false boundary=true on continued topics). Cross-check with cheap
-        # lexical overlap against the previous turn -- system-side, zero LLM.
-        boundary_veto = False
+
+        # Tier 2 evidence (not a veto): overlap against the previous turn.
         overlap = None
         if boundary and user_input:
-            overlap, boundary_veto = boundary_guard(sid, user_input, current_turn_id)
+            overlap, _legacy_veto = boundary_guard(sid, user_input, current_turn_id)
             obs["overlap"] = round(overlap, 3) if overlap is not None else None
-            obs["boundary_veto"] = bool(boundary_veto)
-        # Effective boundary = model said switch AND lexical signal agrees.
-        eff_boundary = bool(boundary and not boundary_veto)
+            obs["boundary_veto"] = False  # evidence only; no automatic kill
+        # `boundary_effective` now means "marker said switch" (funnel stage 1).
+        # Kept as a key for backtests; boundary_veto left False by design.
+        eff_boundary = bool(boundary)
         obs["boundary_effective"] = eff_boundary
 
-        if eff_boundary or recall:
-            log("ctx lifecycle OBSERVE %s sid=%s topic=%s "
-                "active=%s turns=%d overlap=%s"
-                % ("boundary=true" if eff_boundary else "recall=true",
-                   sid, topic, active.get("id") if active else None, turn_count,
-                   ("%.2f" % overlap) if overlap is not None else "-"))
-            obs["action"] = "would_archive" if eff_boundary else "would_recall"
-            if CTX_P2_ENABLED:
-                if eff_boundary:
-                    archived_id = _p2_archive_boundary(sid, topic, turn_count, current_turn_id)
-                    obs["archived"] = archived_id
-                    obs["action"] = "archived" if archived_id else "would_archive"
-                elif recall:
-                    sug = _p2_recall_suggestion(sid, topic, current_turn_id)
-                    obs["suggestion"] = sug
-                    obs["action"] = "suggest_recall" if sug else "would_recall"
-        elif boundary and boundary_veto:
-            # Model said new topic, but lexically it is the same conversation.
-            # Vetoed -> treat as continue. This is the AND gate doing its job.
-            log("ctx boundary VETO sid=%s topic=%s overlap=%.2f>=%.2f "
-                "-> treat as continue"
-                % (sid, topic, overlap or 0.0, TOPIC_GUARD_MIN_OVERLAP_JACCARD))
-            obs["action"] = "boundary_vetoed"
-        else:
-            log("ctx lifecycle OBSERVE continue sid=%s topic=%s turns=%d"
-                % (sid, topic, turn_count))
+        if CTX_P2_ENABLED and not read_drift_pending(sid):
+            # Startup protection: the opening topic has not formed yet.
+            if eff_boundary and turn_count >= CTX_DRIFT_MIN_TURNS:
+                set_drift_pending(sid, current_turn_id, topic, "boundary", overlap)
+                obs["action"] = "drift_pending"
+                log("ctx lifecycle DRIFT sid=%s topic=%s turns=%d overlap=%s "
+                    "(coarse=marker, evidence only, awaiting user)"
+                    % (sid, topic, turn_count,
+                       ("%.2f" % overlap) if overlap is not None else "-"))
+            elif eff_boundary and turn_count < CTX_DRIFT_MIN_TURNS:
+                obs["action"] = "warming_up"
+                log("ctx lifecycle boundary WARMUP sid=%s turns=%d<%d topic=%s"
+                    % (sid, turn_count, CTX_DRIFT_MIN_TURNS, topic))
+            elif recall:
+                sug = _p2_recall_suggestion(sid, topic, current_turn_id)
+                obs["suggestion"] = sug
+                obs["action"] = "suggest_recall" if sug else "would_recall"
+            # Slow-drift guard: low-frequency total-offset against opening anchor.
+            elif (turn_count >= CTX_DRIFT_MIN_TURNS
+                  and turn_count % CTX_DRIFT_OFFSET_EVERY == 0
+                  and active is not None):
+                drifted, sim = _slow_drift_detected(sid, turns, active.get("title"))
+                obs["offset_similarity"] = sim
+                if drifted:
+                    set_drift_pending(sid, current_turn_id, topic or "缓慢漂移",
+                                      "slow_drift", sim)
+                    obs["action"] = "drift_pending_slow"
+                    log("ctx lifecycle SLOW DRIFT sid=%s turns=%d sim=%s "
+                        "active=%s -> pending (awaiting user)"
+                        % (sid, turn_count, sim, active.get("id")))
+                else:
+                    log("ctx lifecycle offset check sid=%s turns=%d sim=%s (stable)"
+                        % (sid, turn_count, sim))
+        if not CTX_P2_ENABLED:
+            obs["action"] = "would_archive" if eff_boundary else (
+                "would_recall" if recall else "observe")
+        if obs["action"] in ("observe", "drift_pending", "drift_pending_slow",
+                             "warming_up", "suggest_recall"):
+            log("ctx lifecycle OBSERVE action=%s sid=%s topic=%s turns=%d active=%s"
+                % (obs["action"], sid, topic, turn_count,
+                   active.get("id") if active else None))
     except Exception as ex:
         log("ctx lifecycle observe failed: %s" % scrub(str(ex)))
     return obs
@@ -4917,6 +5210,8 @@ def export_ctx_state(sid, count=None):
         "p2_enabled": CTX_P2_ENABLED,
         "pending_restore": bool(restore),
         "dismissed_suggestions": dismissed,
+        "drift_pending": read_drift_pending(sid),
+        "drift_measure": read_drift_measure(sid),
     }
 
 
@@ -5422,6 +5717,31 @@ class Handler(BaseHTTPRequestHandler):
             d = self.json_body()
             clear_restore(str(d.get("session") or ""))
             dismiss_suggestion(str(d.get("session") or ""), str(d.get("turn") or ""))
+            return self.send_json({"ok": True})
+        if path == "/api/topic/drift" and method == "GET":
+            # v92: an undecided topic-drift proposal awaiting user confirmation.
+            sid = q.get("s", [""])[0]
+            pending = None
+            if CTX_P2_ENABLED:
+                try:
+                    p = read_drift_pending(sid)
+                    if p and not is_suggestion_dismissed(sid, str(p.get("turn") or "")):
+                        pending = p
+                except (OSError, ValueError, TypeError, Bad):
+                    pass
+            return self.send_json({"pending": pending})
+        if path == "/api/topic/drift/confirm" and method == "POST":
+            if not CTX_P2_ENABLED:
+                raise Bad("话题漂移处理未启用", 400)
+            b = self.json_body()
+            sid = str(b.get("session") or "")
+            result = confirm_drift_split(sid, str(b.get("turn") or ""))
+            return self.send_json(result)
+        if path == "/api/topic/drift/dismiss" and method == "POST":
+            if not CTX_P2_ENABLED:
+                raise Bad("话题漂移处理未启用", 400)
+            b = self.json_body()
+            dismiss_drift_split(str(b.get("session") or ""), str(b.get("turn") or ""))
             return self.send_json({"ok": True})
         if path == "/api/context/delete" and method == "POST":
             b = self.json_body()

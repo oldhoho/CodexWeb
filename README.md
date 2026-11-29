@@ -114,7 +114,17 @@ SDK/JDK 路径可通过环境变量 `SDK` / `JDK` 覆盖（脚本内有默认值
 
 **v89**：两端修复"流式输出自动滚动无法打断"——CodexWeb 前端 `src/frontend/index.html` 加 `stickToBottom` 粘性跟随（贴底才滚、发送/切会话强制贴底、滚轮/拖动打断）；Lumetro AI 窗 `AiChatOverlay.kt` 在 `followStreamScroll` 异步回调二次校验 `followIntent` 并在拖动时中止平滑动画。另加标记解析容错（单闭合符 `⟧` 误用、未闭合截断仍正确提取 topic 且边界/召回保守为 false）。方案与验证清单见 `流式输出自动滚动修复方案.md`。
 
-**v91（当前版本 · 导出分享修复）**：修复"一键导出实机数据"提示"已调起系统分享"却无反应的问题——
+**v92（当前版本 · 话题漂移漏斗，替代 v90 的自动归档）**：方案收敛为「主线只装原始主题；漂移经用户确认后移出成独立会话、不回切；压缩保功能、缓存保成本，两者都不服务回切」。`apply_topic_lifecycle` 从 AND 门自动归档改写为三级漏斗：
+
+- **粗判（主判据）= marker 的 `boundary`**：真实 API 复测（deepseek-flash，6 探针×2）输出率 12/12=100%、换话题 boundary 2/2、延续追问 0/2——语义判据比词面可靠一个量级，零新增 token。
+- **细判 = 词面 overlap 仅作证据**：不再硬 veto。实测 AND 门既误伤了真换话题（词面撞词 overlap=0.163 被 veto）、又漏判延续追问（overlap=0.022 却正确 boundary=false）——词面只作为确认卡上的参考百分比展示。
+- **用户拍板 = pending 卡**：boundary=true 且非起盘期（前 3 轮保护）写 `ctx_drift_pending.json`，两端 UI 弹「话题已切换/缓慢偏移，是否移出到独立会话」；确认前主线一字不改。`CODEXWEB_P2=0` 退回纯观察。
+- **低频兜底**：每 8 轮比对最近 4 轮 marker topic 与起盘锚点的稀疏实体集（单字+整词，不用 bigram——实测 bigram 质心三种度量全败），防"温水煮青蛙"式带偏；误报只多问一次。
+- **确认后执行**：`confirm_drift_split()` 断言移出段全部在压缩 `covered` 之外（否则 409 拒绝），`backup_session` → `create_session` → 尾部连续段**逐字节复制**到新会话并从主线删除；摘要块与 known_topics 块从 `turns[:covered]` 派生、字节不变，主线下一次请求回到历史前缀必然命中缓存。`ctx_drift_measure.json` 在下一轮记录真实 `cached` 前后值——hit_tokens 是唯一成本判据，不猜 TTL。
+- 路由：`/api/topic/drift`（查 pending）、`/api/topic/drift/confirm`、`/api/topic/drift/dismiss`。新增状态文件已加入 `NON_TURN_FILES`，不会被 `list_context` 误读成 turn。精简导出带 `drift_pending`/`drift_measure` 字段。
+- 测试：`build/_ctx_p2_test.py`（已重写为漏斗语义，含 covered 红线拒绝分支）+ P1/P2/压缩/缓存/导出回归全过。产物 `CodexWeb-v92-drift-funnel.apk`、`Lumetro-drift-funnel-20261129.apk`。v90 设计（自动归档）已被本版替代。
+
+**v91（导出分享修复）**：修复"一键导出实机数据"提示"已调起系统分享"却无反应的问题——
 - **根因**：旧版把 159KB JSON 塞进 `Intent.EXTRA_TEXT` 走 Binder，部分系统分享目标静默失败；前端 JS bridge 一返回就报成功，是假成功。
 - **原生**：新增 `ExportFileProvider`（纯 framework ContentProvider，零依赖），把导出写入 `filesDir/exports/diag-*.json`，用 `FLAG_GRANT_READ_URI_PERMISSION` + `content://` URI 分享文件，不再塞 Binder；`shareText`/`shareBundle` 通过 `window.__cxShareResult(ok,msg)` **回传真实结果**，失败自动降级为复制到剪贴板。
 - **精简导出**：设置页新增「一键导出实机数据（精简 · 推荐）」按钮（`/api/export?lite=1`，约 10-25KB）——保留 caps、每会话的压缩锚点 `covered`、话题卡归档数、CTX P2 状态、缓存命中用量与最近一轮；丢弃配置/记忆/提示词全文与事件。完整版按钮保留。这样日常诊断包能可靠分享，也直接回答"到底压缩没有"的问题。

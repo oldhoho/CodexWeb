@@ -213,6 +213,13 @@ svg{display:block;flex-shrink:0}
 .recall-sug .rs-txt{flex:1;min-width:160px}
 .recall-sug button{border:1px solid var(--border-l2);border-radius:8px;background:var(--bg);color:var(--label-1);padding:5px 12px;font-size:12.5px;cursor:pointer}
 .recall-sug .rs-yes{border-color:var(--brand-text);color:var(--brand-text)}
+.drift-card{margin:10px 0;padding:12px 14px;border:1px solid var(--border-l2);border-radius:12px;background:var(--layer2);font-size:13px;line-height:1.65;color:var(--label-1)}
+.drift-card .dc-head{display:flex;align-items:center;gap:7px;font-weight:500;margin-bottom:5px}
+.drift-card .dc-ico{color:var(--brand-text)}
+.drift-card .dc-body{color:var(--label-2);font-size:12.5px;margin-bottom:10px}
+.drift-card .dc-btns{display:flex;gap:8px;flex-wrap:wrap}
+.drift-card button{border:1px solid var(--border-l2);border-radius:8px;background:var(--bg);color:var(--label-1);padding:6px 13px;font-size:12.5px;cursor:pointer}
+.drift-card .dc-move{border-color:var(--brand-text);color:var(--brand-text)}
 .det{margin:9px 0;border:1px solid var(--border-l2);border-radius:10px;background:var(--layer2);overflow:hidden}
 .det>summary{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;font-size:12.5px;color:var(--label-2);list-style:none;user-select:none}
 .det>summary::-webkit-details-marker{display:none}
@@ -1666,6 +1673,34 @@ async function maybeRecallSuggestion(){
   el.querySelector(".rs-no").onclick=()=>decide(false);
   $("chatLog").appendChild(el); setEmpty(false); scrollLog();
 }
+// v92: topic-drift split. A drift proposal is SHOW-ONLY until the user taps
+// 移出. Confirming copies the tail turns verbatim into a new independent
+// session (no re-anchor, no recall); declining leaves the main line untouched.
+async function maybeDriftConfirm(){
+  if (!session) return;
+  let p=null;
+  try{ const r=await api("GET","/api/topic/drift?s="+encodeURIComponent(session));
+       p=r && r.pending; }catch(e){ return; }
+  if (!p || !p.turn) return;
+  if (window.__driftCards && window.__driftCards[p.turn]) return;
+  window.__driftCards=window.__driftCards||{};
+  window.__driftCards[p.turn]=true;
+  const reason=(p.reason==="slow_drift")?"话题在缓慢偏移":"话题已切换";
+  const ev=(typeof p.overlap==="number")?("（词面重合 "+(p.overlap*100).toFixed(0)+"% · 仅作参考）"):"";
+  const el=document.createElement("div"); el.className="drift-card";
+  el.innerHTML='<div class="dc-head"><span class="dc-ico">⇄</span><span>'+esc(reason)+'：'+esc(p.topic||"新话题")+'</span></div>'+
+    '<div class="dc-body">是否把这段内容移出到独立会话？主线会保持原主题并继续沿用已缓存的前缀；移出的会话各自推进，不会回切。'+esc(ev)+'</div>'+
+    '<div class="dc-btns"><button class="dc-move" type="button">移出到独立会话</button><button class="dc-keep" type="button">留在主线</button></div>';
+  const decide=async(yes)=>{
+    try{ await api("POST", yes?"/api/topic/drift/confirm":"/api/topic/drift/dismiss",
+      {session:session, turn:p.turn}); }catch(e){ toast("操作失败："+e.message); return; }
+    el.remove(); scrollLog();
+    if (yes){ toast("已移出到独立会话，主线前缀保持不变"); loadSessions(); }
+  };
+  el.querySelector(".dc-move").onclick=()=>decide(true);
+  el.querySelector(".dc-keep").onclick=()=>decide(false);
+  $("chatLog").appendChild(el); setEmpty(false); scrollLog();
+}
 function setAssistantText(el, text){
   const md = el.querySelector(".md"); md.innerHTML = renderMd(text);
   md.querySelectorAll("button[data-copy]").forEach(b=>{
@@ -1983,6 +2018,7 @@ function handleEvent(name, data){
       }
       loadSessions();
       maybeRecallSuggestion();   // P2b: show recall hint (never auto-restore)
+      maybeDriftConfirm();   // v92: topic-drift split (user confirms, never auto)
       maybeSuggestMode();   // offer a stronger mode after several tool-ish turns
       break;
   }
