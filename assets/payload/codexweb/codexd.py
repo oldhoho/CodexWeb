@@ -3036,16 +3036,30 @@ def ctx_parse_marker(text):
         return ""
 
     try:
-        pattern = re.compile(re.escape(CTX_OPEN) + r"(.*?)" + re.escape(CTX_CLOSE), re.S)
-        text = pattern.sub(harvest, text)
+        # v103: a real marker always has a JSON object right after the opener.
+        # When the model EXPLAINS the prompt (e.g. "必须输出 ⟦CTX⟧ 标记行") it
+        # quotes the opener in prose; the old loose pattern swallowed from that
+        # quote all the way to the real trailing marker, and an unclosed quote
+        # swallowed to end-of-text -- 3 consecutive turns were cut on-device.
+        # Use the strict {..} form first, then the legacy loose form only for
+        # malformed-but-closed markers (still salvage meta conservatively).
+        strict = re.compile(re.escape(CTX_OPEN) + r"\s*(\{.*?\})" +
+                            re.escape(CTX_CLOSE), re.S)
+        loose = re.compile(re.escape(CTX_OPEN) + r"(.*?)" +
+                           re.escape(CTX_CLOSE), re.S)
+        text = (strict.sub(harvest, text) if strict.search(text)
+                else loose.sub(harvest, text))
     except re.error:
         pass
-    # Unclosed opener at the tail (e.g. stream stopped mid-marker).
+    # Unclosed opener at the tail (e.g. stream stopped mid-marker) -- only when
+    # a JSON object actually started. A prose quote of ⟦CTX⟧ stays untouched.
     idx = text.rfind(CTX_OPEN)
     if idx >= 0 and CTX_CLOSE not in text[idx:]:
-        if meta_box[0] is None:
-            meta_box[0] = _ctx_body_to_meta(text[idx + len(CTX_OPEN):])
-        text = text[:idx]
+        tail = text[idx + len(CTX_OPEN):]
+        if tail.lstrip().startswith("{"):
+            if meta_box[0] is None:
+                meta_box[0] = _ctx_body_to_meta(tail)
+            text = text[:idx]
 
     meta = meta_box[0]
     if meta is None:
