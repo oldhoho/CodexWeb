@@ -1524,6 +1524,11 @@ def save_context(job):
             # turn and broke the whole cached prefix. Older records fall back
             # to effective_prompt via build_cacheable_context().
             "prompt_sent": ctx.get("prompt_sent", job.get("prompt", "")),
+            # v101: the exact user-message bytes sent on the wire (pure text
+            # plus the per-turn marker demand). Replayed first so the cached
+            # prefix survives the turn boundary. Older records lack this key
+            # and fall back to prompt_sent in build_cacheable_context().
+            "prompt_sent_wire": ctx.get("prompt_sent_wire", ""),
             "system_prompt": ctx.get("system_prompt", ""),
             # Verbatim assistant fields from the streamed response. DeepSeek
             # persists cache units at the OUTPUT end too, and web-tool turns
@@ -1929,6 +1934,13 @@ class Runner:
         is_secretary = ctx_mode_now == "secretary"
         # Direct-chat modes that carry the CTX lifecycle contract (P1).
         ctx_managed = ctx_mode_now in CTX_ALLOWED_MODES
+        # v101: persist the EXACT bytes put on the wire, including v88's
+        # per-turn marker demand. Replaying the pure `prompt_sent` used to
+        # drop those 114 chars at every turn boundary, so request N+1 always
+        # diverged from request N right after the previous user text. The
+        # wire copy is byte-identical across turns -> stays in the cached
+        # prefix. `prompt_sent` itself stays pure for the UI / marker strip.
+        ctx["prompt_sent_wire"] = compose_sent_prompt(job["prompt"], ctx_managed)
         if is_secretary:
             ctx["system_prompt"] = sec_session_prompt(job["sid"])
         # tools stickiness is still needed: declaring the web-search schema
@@ -1990,11 +2002,11 @@ class Runner:
                 messages.append(rm)
         # v88: for managed modes, put the marker demand at the END of the current
         # user message -- nearest to generation, so flash stops dropping the
-        # trailing ⟦CTX⟧ line in long conversations. CRITICAL: append only to the
-        # outgoing message; ctx["prompt_sent"] (set above) stays the pure user
-        # text so later turns replay identical bytes and the cached prefix holds.
-        messages.append({"role": "user", "content":
-                         compose_sent_prompt(job["prompt"], ctx_managed)})
+        # trailing ⟦CTX⟧ line in long conversations. v101: send the same bytes
+        # we persisted as prompt_sent_wire, so the next turn replays them and
+        # the marker demand becomes part of the cacheable prefix instead of
+        # being discarded at every turn boundary.
+        messages.append({"role": "user", "content": ctx["prompt_sent_wire"]})
         # Pre-flight total input cap: the sum of system/enrichment/history/user
         # must stay bounded. recent_history already enforces its own budget, but
         # this is the last line of defence against a poisoned/pasted mega-prompt
@@ -4732,6 +4744,21 @@ def compact_replay_tools(value):
     return steps
 
 
+def replay_user_text(t):
+    """Historical user bytes for cache-stable replay (v101).
+
+    `prompt_sent_wire` is the exact message we sent, including v88's
+    CTX_TURN_REMINDER. Replaying the pure `prompt_sent` instead made every
+    request N+1 diverge from request N right after the old user text, so the
+    marker demand never entered the cache. Older records without the field
+    (and non-managed modes where wire == pure text) fall back safely.
+    """
+    if not isinstance(t, dict):
+        return ""
+    return str(t.get("prompt_sent_wire") or t.get("prompt_sent")
+               or t.get("effective_prompt") or t.get("user_input") or "").strip()
+
+
 def build_cacheable_context(sid, caps, with_reminder=False, system_prompt="",
                             instructions=None, web_search_capable=False,
                             ctx_contract=False):
@@ -4819,8 +4846,7 @@ def build_cacheable_context(sid, caps, with_reminder=False, system_prompt="",
         stc = a.get("server_tool_calls")
         if stc:
             extra += len(json.dumps(compact_replay_tools(stc), ensure_ascii=False))
-        return (len(str(t.get("prompt_sent") or t.get("effective_prompt")
-                        or t.get("user_input") or "")) + len(ans) + extra)
+        return (len(replay_user_text(t)) + len(ans) + extra)
 
     if caps.get("compact"):
         snap = read_compact_snap(sid)
@@ -4871,8 +4897,7 @@ def build_cacheable_context(sid, caps, with_reminder=False, system_prompt="",
         # the raw bubble text and does not contain the mode's system prompt
         # that older clients inlined into the request; replaying it changed
         # the first user message and nullified the whole cached prefix.
-        u = str(t.get("prompt_sent") or t.get("effective_prompt")
-                or t.get("user_input") or "").strip()
+        u = replay_user_text(t)
         if u:
             # Replay each historical turn's own date marker before its user
             # message (official DeepSeek pattern), deduped like the official
