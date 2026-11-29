@@ -1570,6 +1570,17 @@ def save_context(job):
                                       job["id"])
             except (OSError, ValueError, TypeError):
                 pass
+        elif CTX_P2_ENABLED and read_drift_pending(job["sid"]) is not None:
+            # v99: a pending drift card must not blind the session to later
+            # turns that lack a marker. Run the LIGHT revisit check only (the
+            # hook short-circuits on pending); no marker means no archive,
+            # no recall judge, no slow-drift check.
+            try:
+                apply_topic_lifecycle(job["sid"], None,
+                                      ctx.get("user_input", "") or job.get("prompt", ""),
+                                      job["id"])
+            except (OSError, ValueError, TypeError):
+                pass
             # 方案①+②: recall's in-body marker is stabilised by the frozen
             # known-topics list in the cached prefix. The independent cold LLM
             # call (~600 uncached tokens) runs ONLY when an explicit "go back
@@ -3328,10 +3339,12 @@ def _first_substantive_title(sid):
     _ctx_kind, so pre-v95 sessions are unaffected.
     """
     try:
+        dismissed = _dismissed_drift_ids(sid)
         for t in reversed(list_context(sid, limit=400)):
             m = t.get("ctx_meta")
-            if not isinstance(m, dict) or _ctx_kind(m) != "task":
-                continue
+            if (not isinstance(m, dict) or _ctx_kind(m) != "task"
+                    or str(t.get("id") or "") in dismissed):
+                continue  # v99: a declined drift turn must not retitle the line
             topic = str(m.get("topic") or "").strip()
             if topic:
                 return topic[:24]
@@ -3750,9 +3763,11 @@ def maybe_form_anchor(sid, turns):
     # break the "N consecutive boundary=false" run nor contribute entities.
     # Only substantive turns form the anchor. Old turns with no kind default to
     # task, so pre-v95 sessions are unaffected.
+    dismissed = _dismissed_drift_ids(sid)
     substantive = [t for t in chrono
                    if isinstance(t.get("ctx_meta"), dict)
-                   and _ctx_kind(t["ctx_meta"]) == "task"]
+                   and _ctx_kind(t["ctx_meta"]) == "task"
+                   and str(t.get("id") or "") not in dismissed]
     if len(substantive) < CTX_ANCHOR_FORM_F:
         return None
 
@@ -3848,9 +3863,11 @@ def _slow_drift_detected(sid, turns, active_title):
     topics = []
     # v95: judge slow drift on substantive turns only; a run of chit-chat must
     # not read as "the whole main line moved away". Old turns default to task.
+    dismissed = _dismissed_drift_ids(sid)
     substantive = [t for t in turns
                    if isinstance(t.get("ctx_meta"), dict)
-                   and _ctx_kind(t["ctx_meta"]) == "task"]
+                   and _ctx_kind(t["ctx_meta"]) == "task"
+                   and str(t.get("id") or "") not in dismissed]
     for t in substantive[-CTX_DRIFT_OFFSET_WINDOW:]:
         m = t.get("ctx_meta")
         topics.append(str(m.get("topic") or ""))
@@ -3985,6 +4002,44 @@ def confirm_drift_split(sid, turn_id):
             "from_turn": str(doomed[0].get("id") or "")}
 
 
+def _drift_dismissed_path(sid):
+    # Session root, NOT CTX_DIR: list_context scans only CTX_DIR/*.json, so a
+    # state file here can never be mistaken for a turn.
+    return os.path.join(session_path(sid), "drift_dismissed.json")
+
+
+def _dismissed_drift_ids(sid):
+    """v99: ids of drift turns the user declined. Turn files stay byte-identical."""
+    try:
+        with open(_drift_dismissed_path(sid), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return set(str(x) for x in (d.get("turns") or []) if x)
+    except (OSError, ValueError, TypeError, Bad):
+        pass
+    return set()
+
+
+def _mark_drift_dismissed(sid, turn_id):
+    """v99: keep a declined drift turn out of title/topic derivation.
+
+    Bookkeeping lives in a private state file at the session root -- never in
+    the turn itself and never in meta.json (whose writer has a field whitelist).
+    A rejected split therefore leaves the main line byte-for-byte unchanged,
+    exactly as P2's cache-red-line test requires.
+    """
+    tid = str(turn_id or "")
+    if not tid:
+        return
+    ids = _dismissed_drift_ids(sid)
+    if tid in ids:
+        return
+    ids.add(tid)
+    write_private(_drift_dismissed_path(sid),
+                  json.dumps({"turns": sorted(ids)}, ensure_ascii=False))
+    log("ctx drift turn marked dismissed sid=%s turn=%s" % (sid, turn_id))
+
+
 def dismiss_drift_split(sid, turn_id):
     """User declined: forget the proposal, restore the pre-drift title.
 
@@ -4000,6 +4055,7 @@ def dismiss_drift_split(sid, turn_id):
     pending = read_drift_pending(sid)
     if pending and str(pending.get("turn") or "") == str(turn_id or ""):
         dismiss_suggestion(sid, str(turn_id or ""))  # never re-propose same turn
+        _mark_drift_dismissed(sid, str(turn_id or ""))  # v99: not a topic source
         before = str(pending.get("title_before") or "")
         auto_before = bool(pending.get("title_auto_before"))
         if before and auto_before:
@@ -4254,7 +4310,36 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
         eff_boundary = bool(boundary) and kind == "task"
         obs["boundary_effective"] = eff_boundary
 
-        if CTX_P2_ENABLED and not read_drift_pending(sid):
+        _pending = read_drift_pending(sid) if CTX_P2_ENABLED else None
+        if CTX_P2_ENABLED and _pending is not None:
+            # v99 LIGHT revisit: while a drift card awaits the user, later turns
+            # no longer disappear. One local check only -- no archive, no new
+            # card, no recall judge, no slow-drift scan. If the user is visibly
+            # back on the earlier thread (or the marker says "no new topic"),
+            # treat it as an implicit "don't split" and dismiss the stale card
+            # via the normal path (which also restores the pre-drift title).
+            has_marker = isinstance(ctx_meta, dict) and bool(ctx_meta)
+            if has_marker:
+                revisit = kind == "task" and (not boundary or recall)
+                signal = "marker(boundary=%s,recall=%s,kind=%s)" % (
+                    boundary, recall, kind)
+            else:
+                trig = pending_revisit_match(user_input)
+                revisit = bool(trig)
+                signal = "word=%s" % (trig or "-")
+            if revisit:
+                obs["action"] = "pending_auto_dismiss"
+                log("ctx drift pending REVISIT sid=%s turn=%s topic=%s "
+                    "signal=%s -> auto dismiss"
+                    % (sid, _pending.get("turn"), topic, signal))
+                dismiss_drift_split(sid, str(_pending.get("turn") or ""))
+            else:
+                obs["action"] = "pending_hold"
+                log("ctx lifecycle OBSERVE action=pending_hold sid=%s "
+                    "topic=%s turns=%d active=%s"
+                    % (sid, topic, turn_count,
+                       active.get("id") if active else None))
+        elif CTX_P2_ENABLED:
             # v93: anchor forms from N consecutive boundary=false turns; until
             # then every boundary=true is treated as opening noise, not drift.
             # Replaces the old fixed turn<3 startup guard (which let a 3rd-turn
@@ -4359,6 +4444,29 @@ RECALL_TRIGGER_RE = re.compile(
     r"|back\s+to\s+(the|that|our)\b"
     r"|as\s+(we|i)\s+(said|discussed)\s+(before|earlier)"
     , re.I)
+
+
+# v99: deliberately broader than RECALL_TRIGGER_RE (which gates the paid recall
+# judge and must stay narrow for cost). Used ONLY to auto-dismiss a pending
+# drift card when the user says they are going back to the earlier thread.
+# Pure local regex, zero token cost, never changes the cached prefix.
+PENDING_REVISIT_RE = re.compile(
+    r"继续(刚才|之前|前面|上面|先前|那个|我们的|原)"
+    r"|回到(刚才|之前|前面|上面|先前|那个|原)"
+    r"|返回(刚才|之前|前面|上面|先前|那个|原)"
+    r"|还是(刚才|之前|前面|上面|先前|那个)"
+    r"|接着(刚才|之前|前面|上面|先前)(那个|聊|说|讨论)"
+    r"|言归正传|话说回来|不扯了|不跑了"
+    r"|back\s+to\b", re.I)
+
+
+def pending_revisit_match(user_input):
+    """v99: matched 'back to mainline' phrase or ''. Pure, zero cost."""
+    try:
+        m = PENDING_REVISIT_RE.search(str(user_input or ""))
+        return m.group(0) if m else ""
+    except (TypeError, ValueError):
+        return ""
 
 
 def recall_trigger_match(user_input):
