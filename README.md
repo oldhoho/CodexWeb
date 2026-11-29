@@ -114,7 +114,15 @@ SDK/JDK 路径可通过环境变量 `SDK` / `JDK` 覆盖（脚本内有默认值
 
 **v89**：两端修复"流式输出自动滚动无法打断"——CodexWeb 前端 `src/frontend/index.html` 加 `stickToBottom` 粘性跟随（贴底才滚、发送/切会话强制贴底、滚轮/拖动打断）；Lumetro AI 窗 `AiChatOverlay.kt` 在 `followStreamScroll` 异步回调二次校验 `followIntent` 并在拖动时中止平滑动画。另加标记解析容错（单闭合符 `⟧` 误用、未闭合截断仍正确提取 topic 且边界/召回保守为 false）。方案与验证清单见 `流式输出自动滚动修复方案.md`。
 
-**v92（当前版本 · 话题漂移漏斗，替代 v90 的自动归档）**：方案收敛为「主线只装原始主题；漂移经用户确认后移出成独立会话、不回切；压缩保功能、缓存保成本，两者都不服务回切」。`apply_topic_lifecycle` 从 AND 门自动归档改写为三级漏斗：
+**v93（当前版本 · 锚点成型 + 演化细判，修正 v92 起盘保护）**：补测发现 v92 的两个漏洞并修正——
+- **问题 1（marker 脉冲）**：真实 API 三组演化序列（寒暄→正事/换算法/任务扩展/真漂移后追踪，共 20 轮×2）证明 `boundary` 是**切换轮的瞬时脉冲**，真漂移后下一轮立刻回 false（4/4）。所以任何"连续 true>N 轮"的容忍窗口都会 100% 漏掉真漂移——该方案作废。
+- **问题 2（起盘误报）**：寒暄→正事那轮 marker 报 true 2/2（契约把"无关新话题"定义为 true，寒暄与正事确实无关）；v92 固定 `turn<3` 保护只挡前 2 轮，寒暄≥3 轮时第 3 轮转正事会被误判漂移。
+- **修正 1 · 锚点成型替代固定轮数**：连续 `CTX_ANCHOR_FORM_F=2` 轮 `boundary=false` 时用这两轮 marker topic 的 `_entity_set` **交集**锁定锚点（real data：快排复杂度 + 快排最坏情况 → {快,排}），写 `ctx_anchor.json`（入 `NON_TURN_FILES`），锁定后不滚动。锚点未成型时所有 boundary=true 走 `warming_up` 不弹卡——寒暄转正事不再误报。
+- **修正 2 · 演化细判**：锚点成型后，boundary=true 先算本轮 topic 实体集 vs 锚点的 Jaccard；`>=CTX_EVOLVE_SIM_TH(0.05)` 判 `evolving` 不弹卡（接受"实体重合但 topic 不符"的漏判，避免重新引入词面误伤）；真漂移 J=0.00 照常进 pending。细判与低频兜底共用 `_entity_set`/`_jaccard_sets` 同一套实体集。
+- **验证**：真实 marker 序列回放——evolution 场景 step3 寒暄转正事 warming_up、step5 锚点成型、step9 真漂移 J=0→drift_pending；drift_followup 场景漂移后延续 0 误报；mid_break 全程无卡。`_ctx_p2_test.py` 新增 4c/4d 覆盖成型与不滚动，P1/P2/压缩/缓存/导出五套回归全过。产物 `CodexWeb-v93-anchor-funnel.apk`（Lumetro 端接口未变、无需重出包，v92 包继续兼容）。
+- 探针：`build/_ctx_evolution_probe.py`（3 场景，key 仅环境变量），结果在 `build/` 未入库。
+
+**v92（话题漂移漏斗，替代 v90 的自动归档；起盘保护已被 v93 修正）**：方案收敛为「主线只装原始主题；漂移经用户确认后移出成独立会话、不回切；压缩保功能、缓存保成本，两者都不服务回切」。`apply_topic_lifecycle` 从 AND 门自动归档改写为三级漏斗：
 
 - **粗判（主判据）= marker 的 `boundary`**：真实 API 复测（deepseek-flash，6 探针×2）输出率 12/12=100%、换话题 boundary 2/2、延续追问 0/2——语义判据比词面可靠一个量级，零新增 token。
 - **细判 = 词面 overlap 仅作证据**：不再硬 veto。实测 AND 门既误伤了真换话题（词面撞词 overlap=0.163 被 veto）、又漏判延续追问（overlap=0.022 却正确 boundary=false）——词面只作为确认卡上的参考百分比展示。

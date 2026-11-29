@@ -218,7 +218,11 @@ TOPIC_GUARD_MIN_OVERLAP_JACCARD = 0.10
 # A confirmed drift MOVES the tail turns to a fresh session -- never re-anchor.
 CTX_DRIFT_PENDING_FILE = "ctx_drift_pending.json"   # one undecided drift per session
 CTX_DRIFT_MEASURE_FILE = "ctx_drift_measure.json"   # cold-start cost probe
-CTX_DRIFT_MIN_TURNS = 3              # startup protection: no split before turn 3
+CTX_ANCHOR_FILE = "ctx_anchor.json"                 # formed anchor (entity set), locked once
+CTX_DRIFT_MIN_TURNS = 3              # safety floor: anchor cannot lock before this many turns
+                                      # (replaces the old fixed startup *split* guard)
+CTX_ANCHOR_FORM_F = 2                # anchor forms after N consecutive boundary=false turns
+CTX_EVOLVE_SIM_TH = 0.05             # topic-vs-anchor J >= this => evolution, no card
 CTX_DRIFT_OFFSET_EVERY = 8           # low-frequency slow-drift check cadence
 CTX_DRIFT_OFFSET_WINDOW = 4          # recent marker topics checked together
 CTX_DRIFT_OFFSET_TH = 0.10           # entity-set Jaccard below this = drifted
@@ -957,7 +961,7 @@ def list_context(sid, limit=200):
     # turn_count used by the lifecycle hook.
     NON_TURN_FILES = ("meta.json", COMPACT_SNAP_FILE, TOPIC_CARDS_FILE,
                       "ctx_restore.json", "ctx_dismissed.json",
-                      CTX_DRIFT_PENDING_FILE, CTX_DRIFT_MEASURE_FILE)
+                      CTX_DRIFT_PENDING_FILE, CTX_DRIFT_MEASURE_FILE, CTX_ANCHOR_FILE)
     names = sorted((n for n in os.listdir(d)
                     if n.endswith(".json") and n not in NON_TURN_FILES), reverse=True)
     for name in names[:limit]:
@@ -3618,13 +3622,103 @@ def _jaccard_sets(a, b):
 
 
 def _opening_entity_set(sid, turns):
-    """Anchor = the session's FIRST user turn entity set. Pure read, stable."""
+    """Anchor = the session's FIRST user turn entity set. Pure read, stable.
+
+    Kept for the slow-drift guard's cross-check against the opening card title;
+    the *formed* anchor (see read_anchor) is preferred when available.
+    """
+    formed = read_anchor(sid)
+    if formed:
+        return set(formed.get("entities") or [])
     for t in turns[:CTX_DRIFT_MIN_TURNS]:
         text = str(t.get("prompt_sent") or t.get("user_input") or "")
         es = _entity_set(text)
         if es:
             return es
     return set()
+
+
+def _anchor_path(sid):
+    return os.path.join(session_path(sid), CTX_DIR, CTX_ANCHOR_FILE)
+
+
+def read_anchor(sid):
+    """The locked anchor: {entities:[...], formed_at:turn, topics:[...]}.
+
+    Returns None until CTX_ANCHOR_FORM_F consecutive boundary=false turns are
+    seen. Once written it is never rolled -- both the fine judge and the
+    slow-drift guard reuse the same entity set, per the user's design.
+    """
+    try:
+        with open(_anchor_path(sid), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("entities"), list) and d["entities"]:
+            return d
+    except (OSError, ValueError, TypeError, Bad):
+        pass
+    return None
+
+
+def maybe_form_anchor(sid, turns):
+    """Lock the topic anchor once N consecutive boundary=false turns appear.
+
+    `turns` is the oldest-first list from list_context (out.sort by ts,id).
+    Require the LAST N marker topics to all be boundary=false (the marker is a
+    pulse: a real switch flashes true for one turn then returns to false, so
+    consecutive false = settled topic, not a stale signal). The anchor entity
+    set is the INTERSECTION of those N topic entity sets -- real probes showed
+    'fast sort complexity' + 'worst case' intersect to {'快','排'}, which
+    cleanly separates evolution (J~0.18) from a true switch (J=0.00).
+    Empty intersection falls back to union. Never raises; never re-locks.
+    """
+    if read_anchor(sid) is not None:
+        return None
+    chrono = turns  # already oldest -> newest (list_context sorts by ts,id)
+    if len(chrono) < max(CTX_ANCHOR_FORM_F, CTX_DRIFT_MIN_TURNS):
+        return None
+    recent = chrono[-CTX_ANCHOR_FORM_F:]
+    topics = []
+    for t in recent:
+        m = t.get("ctx_meta")
+        if not isinstance(m, dict) or m.get("boundary") is not False:
+            return None  # not N consecutive false
+        topic = str(m.get("topic") or "")
+        if not topic:
+            return None
+        topics.append(topic)
+    sets = [_entity_set(x) for x in topics]
+    if any(not s for s in sets):
+        return None
+    inter = set(sets[0])
+    for s in sets[1:]:
+        inter &= s
+    entities = inter or set().union(*sets)
+    if not entities:
+        return None
+    d = {"entities": sorted(entities),
+         "formed_at": len(chrono),
+         "topics": topics[:6],
+         "ts": int(time.time())}
+    write_private(_anchor_path(sid), json.dumps(d, ensure_ascii=False))
+    log("ctx anchor FORMED sid=%s turns=%d entities=%s topics=%s"
+        % (sid, len(chrono), d["entities"], topics))
+    return d
+
+
+def _looks_like_evolution(sid, topic):
+    """Fine judge: is a boundary=true marker actually topic evolution?
+
+    Compares the marker topic's entity set to the locked anchor. Jaccard >=
+    CTX_EVOLVE_SIM_TH means "same subject, different phrasing" -> no confirm
+    card (we accept the occasional miss rather than re-introduce the false
+    positives the lexical guard caused). No anchor yet -> not evolution.
+    """
+    anchor = read_anchor(sid)
+    if not anchor or not topic:
+        return False, None
+    es = _entity_set(topic)
+    sim = _jaccard_sets(es, set(anchor.get("entities") or []))
+    return sim >= CTX_EVOLVE_SIM_TH, round(sim, 3)
 
 
 def _slow_drift_detected(sid, turns, active_title):
@@ -3997,24 +4091,43 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
         obs["boundary_effective"] = eff_boundary
 
         if CTX_P2_ENABLED and not read_drift_pending(sid):
-            # Startup protection: the opening topic has not formed yet.
-            if eff_boundary and turn_count >= CTX_DRIFT_MIN_TURNS:
-                set_drift_pending(sid, current_turn_id, topic, "boundary", overlap)
-                obs["action"] = "drift_pending"
-                log("ctx lifecycle DRIFT sid=%s topic=%s turns=%d overlap=%s "
-                    "(coarse=marker, evidence only, awaiting user)"
-                    % (sid, topic, turn_count,
-                       ("%.2f" % overlap) if overlap is not None else "-"))
-            elif eff_boundary and turn_count < CTX_DRIFT_MIN_TURNS:
+            # v93: anchor forms from N consecutive boundary=false turns; until
+            # then every boundary=true is treated as opening noise, not drift.
+            # Replaces the old fixed turn<3 startup guard (which let a 3rd-turn
+            # "hello -> real task" switch through as a false split).
+            formed = maybe_form_anchor(sid, turns)
+            anchor = formed or read_anchor(sid)
+            obs["anchor_formed"] = bool(anchor)
+
+            if eff_boundary and anchor is None:
                 obs["action"] = "warming_up"
-                log("ctx lifecycle boundary WARMUP sid=%s turns=%d<%d topic=%s"
-                    % (sid, turn_count, CTX_DRIFT_MIN_TURNS, topic))
+                log("ctx lifecycle boundary WARMUP sid=%s turns=%d topic=%s "
+                    "(anchor not formed; ignoring)" % (sid, turn_count, topic))
+            elif eff_boundary and anchor is not None:
+                # Fine judge: same subject, different phrasing -> evolution.
+                # Accept the occasional miss here rather than re-introduce the
+                # false splits a lexical veto caused.
+                evolve, sim = _looks_like_evolution(sid, topic)
+                obs["evolve_sim"] = sim
+                if evolve:
+                    obs["action"] = "evolving"
+                    log("ctx lifecycle EVOLVE sid=%s topic=%s sim=%s>=%.2f "
+                        "(anchor overlap; no card)" % (sid, topic, sim, CTX_EVOLVE_SIM_TH))
+                else:
+                    set_drift_pending(sid, current_turn_id, topic, "boundary", overlap)
+                    obs["action"] = "drift_pending"
+                    log("ctx lifecycle DRIFT sid=%s topic=%s turns=%d overlap=%s "
+                        "sim=%s (coarse=marker, evolving=no, awaiting user)"
+                        % (sid, topic, turn_count,
+                           ("%.2f" % overlap) if overlap is not None else "-", sim))
             elif recall:
                 sug = _p2_recall_suggestion(sid, topic, current_turn_id)
                 obs["suggestion"] = sug
                 obs["action"] = "suggest_recall" if sug else "would_recall"
-            # Slow-drift guard: low-frequency total-offset against opening anchor.
-            elif (turn_count >= CTX_DRIFT_MIN_TURNS
+            # Slow-drift guard: low-frequency total-offset against the formed
+            # anchor (or opening fallback). Requires a formed anchor so an
+            # un-settled opening cannot trigger a slow-drift proposal.
+            elif (anchor is not None
                   and turn_count % CTX_DRIFT_OFFSET_EVERY == 0
                   and active is not None):
                 drifted, sim = _slow_drift_detected(sid, turns, active.get("title"))
@@ -4033,7 +4146,7 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
             obs["action"] = "would_archive" if eff_boundary else (
                 "would_recall" if recall else "observe")
         if obs["action"] in ("observe", "drift_pending", "drift_pending_slow",
-                             "warming_up", "suggest_recall"):
+                             "warming_up", "suggest_recall", "evolving"):
             log("ctx lifecycle OBSERVE action=%s sid=%s topic=%s turns=%d active=%s"
                 % (obs["action"], sid, topic, turn_count,
                    active.get("id") if active else None))
@@ -5212,6 +5325,7 @@ def export_ctx_state(sid, count=None):
         "dismissed_suggestions": dismissed,
         "drift_pending": read_drift_pending(sid),
         "drift_measure": read_drift_measure(sid),
+        "anchor": read_anchor(sid),
     }
 
 
