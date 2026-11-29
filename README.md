@@ -114,7 +114,13 @@ SDK/JDK 路径可通过环境变量 `SDK` / `JDK` 覆盖（脚本内有默认值
 
 **v89**：两端修复"流式输出自动滚动无法打断"——CodexWeb 前端 `src/frontend/index.html` 加 `stickToBottom` 粘性跟随（贴底才滚、发送/切会话强制贴底、滚轮/拖动打断）；Lumetro AI 窗 `AiChatOverlay.kt` 在 `followStreamScroll` 异步回调二次校验 `followIntent` 并在拖动时中止平滑动画。另加标记解析容错（单闭合符 `⟧` 误用、未闭合截断仍正确提取 topic 且边界/召回保守为 false）。方案与验证清单见 `流式输出自动滚动修复方案.md`。
 
-**v94（当前版本 · 确认漂移移出后跳转新会话）**：真机诊断包（FILE_1795923428375）验证 v93 漏斗全链跑通（锚点 formed_at=3、真漂移 J=0→pending→确认→SPLIT moved=2，缓存前缀不变）。按用户要求，确认「移出到独立会话」后直接跳到新会话：
+**v95（当前版本 · 主题定性：闲聊不污染主线 + 标题更新）**：真机包 FILE_1795925287407 暴露 10 轮一次漂移卡没弹、标题钉死在"你好"——根因是 marker 只有 topic/boundary/recall，寒暄和正事在话题管理里平权，且稀疏 marker 让"连续 F 轮 false"锚点永远凑不齐。按用户拍板给 marker 加 `kind:task|chat`（一次性前缀变更，之后逐轮稳定）：
+- **契约**：`CTX_CONTRACT` / `CTX_TURN_REMINDER` 加 `kind` 字段（正事=task；寒暄/笑话/闲扯/情绪附和=chat）；`_ctx_body_to_meta` 解析 kind，缺失/非法一律按 task 兜底——旧会话和历史 turn 完全兼容。
+- **三处消费**：① `auto_title` / `retitle_on_compact` 用最新正事 topic 命名，跳过尾部闲聊；② `maybe_form_anchor`、`_slow_drift_detected`、`known_topics_block` 只认 task 轮，闲聊话题不进锚点/历史话题清单（仍是 `turns[:covered]` 纯函数，前缀不 churn）；③ `apply_topic_lifecycle` 里 chat 轮的 boundary/recall/slow-drift 全短路——笑话不再误弹卡，正事真漂移照常弹。
+- **验证**：`build/_ctx_kind_probe.py` 用真机 10 轮序列回放，6 组断言全过（正文不含笑话、标题取正事、整段零误卡、known_topics 纯正事、正事漂移仍 pending、笑话 boundary=true 被短路）；P1/P2 回归全过。产物 `CodexWeb-v95-topic-kind.apk`，v2/v3 签名通过，vs v94 仅 codexd.py + VERSION + index.html 版本号 + dex + 签名。
+- **代价**：kind 字段改变 `CTX_CONTRACT` 冻结前缀 → 升级后首个请求缓存全未命中一次，之后稳定。marker 稀疏（真机 4/10）不影响定性：有 marker 的闲聊轮被正确排除，无 marker 的轮按 task 保守处理。
+
+**v94（确认漂移移出后跳转新会话）**：真机诊断包（FILE_1795923428375）验证 v93 漏斗全链跑通（锚点 formed_at=3、真漂移 J=0→pending→确认→SPLIT moved=2，缓存前缀不变）。按用户要求，确认「移出到独立会话」后直接跳到新会话：
 - CodexWeb 前端 `maybeDriftConfirm().decide(true)`：confirm 返回 `new_session` 后 `openSession(ns)`；Lumetro `AiConsoleClient.decideDriftSplit()` 接住返回值并 `switchSession(ns)`。旧会话只删漂移尾部、前缀冻结，不回切/不 re-anchor/recall（后端未改）。
 - 产物 `CodexWeb-v94-drift-jump.apk`、`Lumetro-drift-jump-20261129.apk`。`_ctx_p2_test.py` 全过、JS 语法检查通过、v2/v3 签名通过。
 - 注：marker 在回答后生成 + pending 门控跳过后续轮判定，"漂移检测滞后一轮"属机制固有；pending 期间用户回主线的轮次在确认时会被 `turns[start:]` 一并搬走（真机日志已复现），是否修正待定。

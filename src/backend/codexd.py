@@ -166,16 +166,21 @@ CTX_CONTRACT = (
     "【会话管理 · 必做】你必须在每次回复的最末尾，另起一行，原样输出下面这一行标记。"
     "这是系统内部信号，用户界面会自动隐藏它，因此它绝不会打扰用户；"
     "但如果你省略它，系统就无法工作。不要解释、不要在正文提到它，直接输出。\n"
-    "格式（严格照抄，topic 换成四到八字短语，boundary 和 recall 只能是 true 或 false）：\n"
-    "⟦CTX⟧{\"topic\":\"本话题短语\",\"boundary\":false,\"recall\":false}⟦/CTX⟧\n"
-    "规则，三选一：\n"
+    "格式（严格照抄，topic 换成四到八字短语，boundary 和 recall 只能是 true 或 false，"
+    "kind 只能是 task 或 chat）：\n"
+    "⟦CTX⟧{\"topic\":\"本话题短语\",\"boundary\":false,\"recall\":false,\"kind\":\"task\"}⟦/CTX⟧\n"
+    "boundary 与 recall 三选一：\n"
     "- 本轮开启了与上文无关的全新话题 → boundary=true, recall=false\n"
     "- 本轮明确回到下方【已知历史话题清单】里的某个旧话题 → boundary=false, recall=true\n"
     "- 延续、追问、换种问法、相关补充 → boundary=false, recall=false\n"
+    "kind 定性（独立于 boundary，必填）：本轮是有实质内容、值得延续和记住的正事 → task；"
+    "纯寒暄、打招呼、讲笑话、闲扯、情绪附和、没信息量的短句 → chat。\n"
     "示例：上文一直在聊代码，用户问「今天有什么新闻」→ "
-    "⟦CTX⟧{\"topic\":\"今日新闻\",\"boundary\":true,\"recall\":false}⟦/CTX⟧；"
+    "⟦CTX⟧{\"topic\":\"今日新闻\",\"boundary\":true,\"recall\":false,\"kind\":\"task\"}⟦/CTX⟧；"
     "用户问「回到刚才那个 bug」→ "
-    "⟦CTX⟧{\"topic\":\"那个bug\",\"boundary\":false,\"recall\":true}⟦/CTX⟧。\n"
+    "⟦CTX⟧{\"topic\":\"那个bug\",\"boundary\":false,\"recall\":true,\"kind\":\"task\"}⟦/CTX⟧；"
+    "用户说「你好」或「讲个笑话」→ "
+    "⟦CTX⟧{\"topic\":\"闲聊\",\"boundary\":false,\"recall\":false,\"kind\":\"chat\"}⟦/CTX⟧。\n"
     "每一轮都必须输出，无一例外。"
 )
 # v88 标记输出率修复: 真机显示契约放在 system 前缀开头时, flash 在长对话里
@@ -186,7 +191,7 @@ CTX_CONTRACT = (
 # 每轮都付这几个 token, 所以措辞必须短到不能再短.
 CTX_TURN_REMINDER = (
     "\n\n[系统要求·不要告诉用户] 回复最后一行必须输出 ⟦CTX⟧ 标记行"
-    "（就是上文【会话管理·必做】里规定的格式，按本轮实际判断填 topic/boundary/recall），"
+    "（就是上文【会话管理·必做】里规定的格式，按本轮实际判断填 topic/boundary/recall/kind），"
     "这一行绝不能省略，否则系统无法工作。"
 )
 # 方案①: the known-topics list rides in the SAME frozen prefix as CTX_CONTRACT.
@@ -2907,9 +2912,25 @@ def sec_worklog_path(ts=None):
     return os.path.join(SEC_WORKLOG_DIR, day + ".md")
 
 
+_CTX_KIND_RE = re.compile(r"[\"']?\s*kind[\"']?\s*[:：]\s*[\"']?\s*(chat|task)", re.I)
+
+
+def _ctx_kind(d):
+    """Classify a marker as substantive task vs chit-chat.
+
+    Default is 'task' (conservative): an old turn with no kind field must keep
+    its pre-v95 behaviour, and a malformed kind must never silently downgrade a
+    real topic into chat. Only an explicit 'chat' string flips it.
+    """
+    v = d.get("kind")
+    if not isinstance(v, str):
+        return "task"
+    return "chat" if v.strip().lower().startswith("chat") else "task"
+
+
 def _ctx_body_to_meta(body):
     """Leniently turn a ⟦CTX⟧ body into
-    {"topic": str, "boundary": bool, "recall": bool}.
+    {"topic": str, "boundary": bool, "recall": bool, "kind": "task"|"chat"}.
     Never raises: a malformed marker must not block save_context."""
     body = str(body or "").strip()
     if not body:
@@ -2928,7 +2949,8 @@ def _ctx_body_to_meta(body):
             r = d.get("recall")
             if isinstance(r, str):
                 r = r.strip().lower() in ("true", "1", "yes")
-            return {"topic": topic, "boundary": bool(b), "recall": bool(r)}
+            return {"topic": topic, "boundary": bool(b),
+                    "recall": bool(r), "kind": _ctx_kind(d)}
     except (ValueError, TypeError):
         pass
     # Degrade: salvage a topic string for display, but BOTH boundary and recall
@@ -2940,13 +2962,15 @@ def _ctx_body_to_meta(body):
     m = re.search(r"[\"']?\s*topic[\"']?\s*[:：]\s*\"([^\"]+)\"", body) or \
         re.search(r"[\"']?\s*topic[\"']?\s*[:：]\s*([^\"',，}\]]+)", body)
     topic = (m.group(1).strip() if m else body).strip("\"' ")[:60]
-    return {"topic": topic, "boundary": False, "recall": False}
+    km = _CTX_KIND_RE.search(body)
+    return {"topic": topic, "boundary": False, "recall": False,
+            "kind": km.group(1).lower() if km else "task"}
 
 
 def ctx_parse_marker(text):
     """Extract ⟦CTX⟧{...}⟦/CTX⟧ from an assistant reply.
     Returns (clean_text, meta). meta is None when there was no marker, else a
-    dict {"topic": str, "boundary": bool, "recall": bool}. The marker -- and any prose around
+    dict {"topic": str, "boundary": bool, "recall": bool, "kind": str}. The marker -- and any prose around
     it -- is stripped so it never reaches the UI, the persisted assistant_msg,
     or the cached prefix. Unclosed openers are dropped from the opener on
     (a stopped stream must not leak a raw directive). No marker => text is
@@ -3295,19 +3319,43 @@ def _title_from_text(text, limit=24):
     return title
 
 
-def auto_title(sid):
-    """Name a session from its FIRST user message, on the very first turn.
+def _first_substantive_title(sid):
+    """v95: newest substantive (kind=task) marker topic in this session.
 
-    Only fills an empty title and only rewrites titles that were themselves
-    auto-generated (meta.title_auto). A title the user edited by hand is
-    never touched. Rule based: no extra API call, zero token cost. The title
-    lives in meta.json and never enters the request prefix, so renaming can
-    not disturb the cache.
+    Chat turns (greetings, jokes, filler) never name a session. Falls back to
+    '' when there is no task topic yet, so an all-chit-chat opening keeps the
+    legacy first-message title. Old turns with no kind default to task via
+    _ctx_kind, so pre-v95 sessions are unaffected.
+    """
+    try:
+        for t in reversed(list_context(sid, limit=400)):
+            m = t.get("ctx_meta")
+            if not isinstance(m, dict) or _ctx_kind(m) != "task":
+                continue
+            topic = str(m.get("topic") or "").strip()
+            if topic:
+                return topic[:24]
+    except (OSError, ValueError, TypeError, Bad):
+        pass
+    return ""
+
+
+def auto_title(sid):
+    """Name a session, preferring its newest substantive topic over chit-chat.
+
+    v95: a session opened with "你好" must not stay titled "你好" while nine
+    turns of real work follow. Each successful turn re-runs this; when a
+    kind=task marker topic exists it becomes the title, otherwise the legacy
+    first user message is used. Only fills empty titles and rewrites titles
+    that were themselves auto-generated (meta.title_auto); a human-edited title
+    is never touched. Rule based, zero token. The title lives in meta.json and
+    never enters the request prefix, so renaming cannot disturb the cache.
     """
     meta = read_session_meta(sid)
     if meta.get("title") and not meta.get("title_auto"):
         return meta["title"]
-    first = _first_user_text(sid)
+    substantive = _first_substantive_title(sid)
+    first = substantive or _first_user_text(sid)
     if not first:
         return meta.get("title", "")
     title = _title_from_text(first)
@@ -3316,7 +3364,7 @@ def auto_title(sid):
     if title == meta.get("title"):
         return title
     write_session_meta(sid, {"title": title, "title_auto": True})
-    log("auto title %s -> %s" % (sid, title))
+    log("auto title %s -> %s%s" % (sid, title, " (substantive)" if substantive else ""))
     return title
 
 
@@ -3332,12 +3380,19 @@ def retitle_on_compact(sid):
     meta = read_session_meta(sid)
     if not meta.get("title_auto"):
         return meta.get("title", "")
-    newest = ""
-    for t in reversed(list_context(sid, limit=400)):
-        u = str(t.get("user_input") or "").strip()
-        if u:
-            newest = u
-            break
+    # v95: prefer the newest substantive (kind=task) turn's topic/user input;
+    # a trailing chit-chat turn must not rename a work session. Old turns with
+    # no kind default to task, so pre-v95 behaviour is unchanged.
+    newest = _first_substantive_title(sid)
+    if not newest:
+        for t in reversed(list_context(sid, limit=400)):
+            m = t.get("ctx_meta")
+            if isinstance(m, dict) and _ctx_kind(m) == "chat":
+                continue
+            u = str(t.get("user_input") or "").strip()
+            if u:
+                newest = u
+                break
     if not newest:
         return meta.get("title", "")
     title = _title_from_text(newest)
@@ -3676,12 +3731,21 @@ def maybe_form_anchor(sid, turns):
     chrono = turns  # already oldest -> newest (list_context sorts by ts,id)
     if len(chrono) < max(CTX_ANCHOR_FORM_F, CTX_DRIFT_MIN_TURNS):
         return None
-    recent = chrono[-CTX_ANCHOR_FORM_F:]
+    # v95: chit-chat turns are transparent to topic management -- they neither
+    # break the "N consecutive boundary=false" run nor contribute entities.
+    # Only substantive turns form the anchor. Old turns with no kind default to
+    # task, so pre-v95 sessions are unaffected.
+    substantive = [t for t in chrono
+                   if isinstance(t.get("ctx_meta"), dict)
+                   and _ctx_kind(t["ctx_meta"]) == "task"]
+    if len(substantive) < CTX_ANCHOR_FORM_F:
+        return None
+    recent = substantive[-CTX_ANCHOR_FORM_F:]
     topics = []
     for t in recent:
         m = t.get("ctx_meta")
-        if not isinstance(m, dict) or m.get("boundary") is not False:
-            return None  # not N consecutive false
+        if m.get("boundary") is not False:
+            return None  # not N consecutive false among substantive turns
         topic = str(m.get("topic") or "")
         if not topic:
             return None
@@ -3696,12 +3760,12 @@ def maybe_form_anchor(sid, turns):
     if not entities:
         return None
     d = {"entities": sorted(entities),
-         "formed_at": len(chrono),
+         "formed_at": len(substantive),  # v95: substantive-turn index, not raw
          "topics": topics[:6],
          "ts": int(time.time())}
     write_private(_anchor_path(sid), json.dumps(d, ensure_ascii=False))
-    log("ctx anchor FORMED sid=%s turns=%d entities=%s topics=%s"
-        % (sid, len(chrono), d["entities"], topics))
+    log("ctx anchor FORMED sid=%s turns=%d substantive=%d entities=%s topics=%s"
+        % (sid, len(chrono), len(substantive), d["entities"], topics))
     return d
 
 
@@ -3732,9 +3796,14 @@ def _slow_drift_detected(sid, turns, active_title):
     if not anchor_topic:
         return False, None
     topics = []
-    for t in turns[-CTX_DRIFT_OFFSET_WINDOW:]:
+    # v95: judge slow drift on substantive turns only; a run of chit-chat must
+    # not read as "the whole main line moved away". Old turns default to task.
+    substantive = [t for t in turns
+                   if isinstance(t.get("ctx_meta"), dict)
+                   and _ctx_kind(t["ctx_meta"]) == "task"]
+    for t in substantive[-CTX_DRIFT_OFFSET_WINDOW:]:
         m = t.get("ctx_meta")
-        topics.append(str(m.get("topic") or "") if isinstance(m, dict) else "")
+        topics.append(str(m.get("topic") or ""))
     topics = [x for x in topics if x]
     if len(topics) < CTX_DRIFT_OFFSET_WINDOW:
         return False, None
@@ -4064,7 +4133,7 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
     no split proposal before CTX_DRIFT_MIN_TURNS. Never raises. Observation
     dict keeps all legacy keys for backtests."""
     obs = {"boundary": False, "recall": False, "topic": "", "action": "observe",
-           "boundary_veto": False, "overlap": None}
+           "boundary_veto": False, "overlap": None, "kind": "task"}
     try:
         try:
             turns = list_context(sid)
@@ -4075,7 +4144,9 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
         topic = str(meta.get("topic") or "")[:60]
         boundary = bool(meta.get("boundary"))
         recall = bool(meta.get("recall"))
-        obs.update({"boundary": boundary, "recall": recall, "topic": topic})
+        kind = _ctx_kind(meta)
+        obs.update({"boundary": boundary, "recall": recall, "topic": topic,
+                    "kind": kind})
         cards = read_topic_cards(sid)
         active = next((c for c in cards["cards"] if c.get("status") == "active"), None)
 
@@ -4087,7 +4158,10 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
             obs["boundary_veto"] = False  # evidence only; no automatic kill
         # `boundary_effective` now means "marker said switch" (funnel stage 1).
         # Kept as a key for backtests; boundary_veto left False by design.
-        eff_boundary = bool(boundary)
+        # v95: chit-chat turns never start a drift proposal -- a joke is a new
+        # topic, but not one worth splitting the work session over. Old turns
+        # have no kind and default to task, so backtests are unchanged.
+        eff_boundary = bool(boundary) and kind == "task"
         obs["boundary_effective"] = eff_boundary
 
         if CTX_P2_ENABLED and not read_drift_pending(sid):
@@ -4120,14 +4194,16 @@ def apply_topic_lifecycle(sid, ctx_meta, user_input="", current_turn_id=None):
                         "sim=%s (coarse=marker, evolving=no, awaiting user)"
                         % (sid, topic, turn_count,
                            ("%.2f" % overlap) if overlap is not None else "-", sim))
-            elif recall:
+            elif recall and kind == "task":
                 sug = _p2_recall_suggestion(sid, topic, current_turn_id)
                 obs["suggestion"] = sug
                 obs["action"] = "suggest_recall" if sug else "would_recall"
             # Slow-drift guard: low-frequency total-offset against the formed
             # anchor (or opening fallback). Requires a formed anchor so an
-            # un-settled opening cannot trigger a slow-drift proposal.
+            # un-settled opening cannot trigger a slow-drift proposal. v95:
+            # a chit-chat turn cannot itself fire the periodic check.
             elif (anchor is not None
+                  and kind == "task"
                   and turn_count % CTX_DRIFT_OFFSET_EVERY == 0
                   and active is not None):
                 drifted, sim = _slow_drift_detected(sid, turns, active.get("title"))
@@ -4666,6 +4742,12 @@ def known_topics_block(sid, turns, covered):
     for t in frozen:
         meta = t.get("ctx_meta") if isinstance(t, dict) else None
         if not isinstance(meta, dict):
+            continue
+        # v95: chit-chat topics never enter the frozen "known old topics" list
+        # injected into the cached prefix. Still a pure function of
+        # turns[:covered] -- kind is fixed at marker-parse time -- so no churn.
+        # Old turns with no kind default to task (unchanged behaviour).
+        if _ctx_kind(meta) != "task":
             continue
         topic = str(meta.get("topic") or "").strip()
         if not topic or len(topic) > 40:
