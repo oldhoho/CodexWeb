@@ -2739,17 +2739,26 @@ class Runner:
         job["result"] = res
         job["done"] = True
         job["events"].append(("end", res))
-        job["q"].put(("end", res))
+        # Persist the turn BEFORE retitling: auto_title must see this turn's
+        # marker, and the saved bytes must not gain a title field.
         save_context(job)
         # Name the session on the very first successful turn, using the user's
         # own question (rule based, zero token). Longer sessions get a refresh
         # at each compaction via retitle_on_compact(). Manual titles are safe:
         # auto_title only fills empty/auto-generated ones.
+        # v100: settle the title BEFORE publishing `end` and carry it on the
+        # event. Both clients used to refetch /api/sessions on `end` while the
+        # backend had not written the new title yet, so the header stayed one
+        # turn behind. The authoritative title now travels with the event;
+        # meta-only change, so the cached prompt prefix is untouched.
         if read_caps().get("auto_title") and code == 0:
             try:
-                auto_title(job["sid"])
+                final_title = auto_title(job["sid"])
+                if final_title:
+                    res["title"] = final_title
             except (OSError, Bad) as ex:
                 log("auto_title failed: %s" % scrub(str(ex)))
+        job["q"].put(("end", res))
         log("codex %s exit=%s stopped=%s" % (job["sid"], code, stopped))
 
 
