@@ -228,6 +228,11 @@ CTX_DRIFT_MIN_TURNS = 3              # safety floor: anchor cannot lock before t
                                       # (replaces the old fixed startup *split* guard)
 CTX_ANCHOR_FORM_F = 2                # anchor forms after N consecutive boundary=false turns
 CTX_EVOLVE_SIM_TH = 0.05             # topic-vs-anchor J >= this => evolution, no card
+# v104: title follows the SETTLED topic, not every pulse. A new task topic with
+# J >= this against the current auto title is a rephrasing of the same subject
+# (measured: "token与缓存估算" vs "token用量估算" J=0.286) -> keep the old title.
+# A real switch scores ~0.00 ("玉米上天" vs "火箭回收"), so it still retitles.
+CTX_TITLE_STABLE_TH = 0.20
 CTX_DRIFT_OFFSET_EVERY = 8           # low-frequency slow-drift check cadence
 CTX_DRIFT_OFFSET_WINDOW = 4          # recent marker topics checked together
 CTX_DRIFT_OFFSET_TH = 0.10           # entity-set Jaccard below this = drifted
@@ -3384,6 +3389,49 @@ def _title_from_text(text, limit=24):
     return title
 
 
+# v104: words that belong to the CTX contract itself, never to a real user
+# topic. When a session discusses the marker format, flash sometimes echoes
+# the instruction ("topic 换成四到八字短语") back as the topic. Real trace:
+# "4到8字", "短语", '标记""boundary/recall/kind 三选一""示例"那一大段…'.
+# Rejecting these keeps the title readable; the drift judgement is untouched.
+_TITLE_META_WORDS = (
+    "boundary", "recall", "kind", "topic", "示例", "三选一", "四到八",
+    "短语", "必填", "严格照抄", "系统信号", "界面自动隐藏", "本话题",
+)
+_TITLE_META_RE = re.compile(r"\d\s*到\s*\d\s*字|[\"\"\"'']")
+
+
+def _safe_topic_title(topic):
+    """Return a usable short title topic, or '' when it is contract echo."""
+    t = _WS_RE.sub(" ", str(topic or "")).strip()
+    if not t or len(t) > 16:
+        return ""
+    low = t.lower()
+    if any(w in low for w in _TITLE_META_WORDS):
+        return ""
+    if _TITLE_META_RE.search(t):
+        return ""
+    return t
+
+
+def _stable_title(meta, title):
+    """v104: keep an auto title when the new topic merely rephrases it.
+
+    Anchors must not freeze (user's rule), but a one-turn rephrasing should not
+    rename the session either. Entity Jaccard >= CTX_TITLE_STABLE_TH means
+    'same subject' -> hold the current title; a real switch scores ~0 and
+    renames normally. Human-authored titles never reach here.
+    """
+    cur = str(meta.get("title") or "").strip()
+    if not title or not cur or not meta.get("title_auto"):
+        return title
+    if cur == title:
+        return cur
+    if _jaccard_sets(_entity_set(cur), _entity_set(title)) >= CTX_TITLE_STABLE_TH:
+        return cur
+    return title
+
+
 def _first_substantive_title(sid):
     """v95: newest substantive (kind=task) marker topic in this session.
 
@@ -3399,7 +3447,7 @@ def _first_substantive_title(sid):
             if (not isinstance(m, dict) or _ctx_kind(m) != "task"
                     or str(t.get("id") or "") in dismissed):
                 continue  # v99: a declined drift turn must not retitle the line
-            topic = str(m.get("topic") or "").strip()
+            topic = _safe_topic_title(m.get("topic"))
             if topic:
                 return topic[:24]
     except (OSError, ValueError, TypeError, Bad):
@@ -3422,12 +3470,15 @@ def auto_title(sid):
     if meta.get("title") and not meta.get("title_auto"):
         return meta["title"]
     substantive = _first_substantive_title(sid)
-    first = substantive or _first_user_text(sid)
+    # v104: first user text can itself be a contract echo ("4到8字") when the
+    # session opens by asking about markers; never fall back to a bad title.
+    first = substantive or _safe_topic_title(_first_user_text(sid)) or _first_user_text(sid)
     if not first:
         return meta.get("title", "")
     title = _title_from_text(first)
     if not title:
         return meta.get("title", "")
+    title = _stable_title(meta, title)
     if title == meta.get("title"):
         return title
     write_session_meta(sid, {"title": title, "title_auto": True})
@@ -3463,7 +3514,10 @@ def retitle_on_compact(sid):
     if not newest:
         return meta.get("title", "")
     title = _title_from_text(newest)
-    if not title or title == meta.get("title"):
+    if not title:
+        return meta.get("title", "")
+    title = _stable_title(meta, title)
+    if title == meta.get("title"):
         return meta.get("title", "")
     write_session_meta(sid, {"title": title, "title_auto": True})
     log("compact retitle %s -> %s" % (sid, title))

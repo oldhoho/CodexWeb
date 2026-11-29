@@ -57,6 +57,13 @@ else
   echo "RuntimePayload.java VERSION constant not found" >&2; exit 1;
 fi
 echo "[apk] payload unpack stamp = $APP_VER"
+# v104: keep the Android-side version (Settings > Apps) in sync with the payload
+# and sidebar. Before this the manifest was frozen at 1 / 1.0.0 forever while
+# the in-app version advanced, so the OS always reported "1.0".
+MANIFEST="$ROOT/AndroidManifest.xml"
+sed -i -E "s/android:versionCode=\"[0-9]+\"/android:versionCode=\"$APP_VER\"/" "$MANIFEST"
+sed -i -E "s/android:versionName=\"[^\"]*\"/android:versionName=\"1.0.$APP_VER\"/" "$MANIFEST"
+echo "[apk] android versionCode=$APP_VER versionName=1.0.$APP_VER"
 cp "$ROOT/src/backend/codexd.py" "$ROOT/assets/payload/codexweb/codexd.py"
 cp "$ROOT/src/guest/launch.sh" "$ROOT/assets/payload/codexweb/launch.sh"
 cp "$ROOT/src/frontend/index.html" "$ROOT/assets/payload/codexweb/ui/index.html"
