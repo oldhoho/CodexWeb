@@ -3910,12 +3910,18 @@ def confirm_drift_split(sid, turn_id):
         log("ctx drift backup failed: %s" % scrub(str(ex)))
 
     new_sid = create_session()
-    # Inherit main-line mode/title so the independent session is usable.
+    # Inherit main-line mode/think/search so the independent session is usable.
+    # v97: the branch is a FIRST-CLASS new main line. Its title is marked once
+    # at creation ("（分支）topic") but stays auto-managed (title_auto=True), so
+    # the normal auto_title path re-titles it from the newest substantive topic
+    # on later turns -- the "（分支）" marker drops off naturally as the branch
+    # advances, exactly like any ordinary session. A hard-coded title_auto=False
+    # used to freeze the marker forever.
     meta = read_session_meta(sid)
     write_session_meta(new_sid, {
         "mode": meta.get("mode"),
         "title": "（分支）" + str(pending.get("topic") or "漂移话题")[:40],
-        "title_auto": False,
+        "title_auto": True,
         "think": meta.get("think"),
         "search": meta.get("search"),
     })
@@ -3938,6 +3944,16 @@ def confirm_drift_split(sid, turn_id):
         moved.append(rid)
 
     clear_drift_pending(sid)
+    # v97: the drift turn hijacked the MAIN title via auto_title on its own turn
+    # (e.g. "玉米上天"). The drift content is now gone from the main line, so
+    # restore the main title from the newest substantive topic that REMAINS.
+    # auto_title is meta.json-only (never touches the cached prefix) and skips
+    # human-authored titles, so a user-edited title is preserved.
+    try:
+        restored = auto_title(sid)
+        log("ctx drift main retitle sid=%s -> %s" % (sid, restored))
+    except (OSError, Bad) as ex:
+        log("ctx drift main retitle failed: %s" % scrub(str(ex)))
     write_private(_drift_measure_path(sid), json.dumps({
         "at": int(time.time()), "new_session": new_sid,
         "cached_before": cached_before, "moved": len(moved),
