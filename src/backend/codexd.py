@@ -3740,33 +3740,68 @@ def maybe_form_anchor(sid, turns):
                    and _ctx_kind(t["ctx_meta"]) == "task"]
     if len(substantive) < CTX_ANCHOR_FORM_F:
         return None
+
+    def _lock(topics, reason):
+        sets = [_entity_set(x) for x in topics]
+        if any(not s for s in sets):
+            return None
+        inter = set(sets[0])
+        for s in sets[1:]:
+            inter &= s
+        entities = inter or set().union(*sets)
+        if not entities:
+            return None
+        d = {"entities": sorted(entities),
+             "formed_at": len(substantive),  # substantive-turn index, not raw
+             "topics": topics[:6], "reason": reason,
+             "ts": int(time.time())}
+        write_private(_anchor_path(sid), json.dumps(d, ensure_ascii=False))
+        log("ctx anchor FORMED sid=%s turns=%d substantive=%d by=%s entities=%s topics=%s"
+            % (sid, len(chrono), len(substantive), reason, d["entities"], topics))
+        return d
+
+    # Path A (v93): last F substantive turns all boundary=false -> intersect.
     recent = substantive[-CTX_ANCHOR_FORM_F:]
     topics = []
     for t in recent:
         m = t.get("ctx_meta")
         if m.get("boundary") is not False:
-            return None  # not N consecutive false among substantive turns
+            break
         topic = str(m.get("topic") or "")
         if not topic:
-            return None
+            break
         topics.append(topic)
-    sets = [_entity_set(x) for x in topics]
-    if any(not s for s in sets):
-        return None
-    inter = set(sets[0])
-    for s in sets[1:]:
-        inter &= s
-    entities = inter or set().union(*sets)
-    if not entities:
-        return None
-    d = {"entities": sorted(entities),
-         "formed_at": len(substantive),  # v95: substantive-turn index, not raw
-         "topics": topics[:6],
-         "ts": int(time.time())}
-    write_private(_anchor_path(sid), json.dumps(d, ensure_ascii=False))
-    log("ctx anchor FORMED sid=%s turns=%d substantive=%d entities=%s topics=%s"
-        % (sid, len(chrono), len(substantive), d["entities"], topics))
-    return d
+    if len(topics) == CTX_ANCHOR_FORM_F:
+        d = _lock(topics, "consecutive_false")
+        if d is not None:
+            return d
+
+    # Path B (v96): real chats are marker-sparse -- the opening substantive
+    # topic flashes boundary=true once, then follow-up turns often carry no
+    # marker at all, so "N consecutive false" never happens and the anchor
+    # stays None forever -> every real drift is swallowed as WARMUP (verified
+    # in FILE_1795933113807: t2 大模型基本原理 / t8 玉米上天 both WARMUP).
+    # Fallback: a substantive topic that has STOOD for >= CTX_DRIFT_MIN_TURNS
+    # later turns, is not a greeting/filler, and is not itself a switch turn
+    # can seed the anchor. Guards preserve v93's anti-false-positive case:
+    #   - 4c cold open (你好/寒暄 -> 快速排序 on turn 3): at that decision the
+    #     "快速排序" turn is the LAST turn (not in substantive[:-1]), and the
+    #     earlier turns are greeting words -> nothing can seed. Rejected.
+    #   - old turns without explicit kind are handled by _ctx_kind defaulting
+    #     to task, identical to pre-v95 behaviour.
+    GREETING_TOPICS = ("打招呼", "寒暄", "闲聊", "你好", "问候", "笑话")
+    for t in substantive[:-1]:  # never the current/decision turn
+        m = t.get("ctx_meta")
+        topic = str(m.get("topic") or "").strip()
+        if not topic or any(g in topic for g in GREETING_TOPICS):
+            continue
+        idx = chrono.index(t)
+        if len(chrono) - idx - 1 < CTX_DRIFT_MIN_TURNS:
+            continue  # not stood long enough -> still opening noise
+        d = _lock([topic], "settled_task")
+        if d is not None:
+            return d
+    return None
 
 
 def _looks_like_evolution(sid, topic):
