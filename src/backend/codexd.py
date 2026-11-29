@@ -3624,12 +3624,27 @@ def clear_drift_pending(sid):
 
 
 def set_drift_pending(sid, turn_id, topic, reason, overlap=None):
-    """Queue a drift proposal for the user. Never moves bytes by itself."""
+    """Queue a drift proposal for the user. Never moves bytes by itself.
+
+    v98: snapshot the main title BEFORE the drift turn's auto_title renames it
+    (the marker/lifecycle hook runs in save_context, ahead of auto_title at job
+    end). On dismiss we restore this exact title -- the drift turn stays on the
+    main line, so re-deriving via auto_title would just pick the drift topic
+    again. A human-authored title is recorded too but left untouched on dismiss.
+    """
+    try:
+        cur = read_session_meta(sid)
+        title_before = str(cur.get("title") or "")[:120]
+        title_auto_before = bool(cur.get("title_auto"))
+    except (OSError, ValueError, TypeError, Bad):
+        title_before, title_auto_before = "", False
     write_private(_drift_pending_path(sid), json.dumps({
         "turn": str(turn_id or ""),
         "topic": str(topic or "")[:40],
         "reason": str(reason or "boundary"),
         "overlap": round(overlap, 3) if isinstance(overlap, (int, float)) else None,
+        "title_before": title_before,
+        "title_auto_before": title_auto_before,
         "ts": int(time.time()),
     }, ensure_ascii=False))
     log("ctx drift pending sid=%s turn=%s topic=%s reason=%s (awaiting user)"
@@ -3918,13 +3933,16 @@ def confirm_drift_split(sid, turn_id):
     # advances, exactly like any ordinary session. A hard-coded title_auto=False
     # used to freeze the marker forever.
     meta = read_session_meta(sid)
-    write_session_meta(new_sid, {
-        "mode": meta.get("mode"),
-        "title": "（分支）" + str(pending.get("topic") or "漂移话题")[:40],
-        "title_auto": True,
-        "think": meta.get("think"),
-        "search": meta.get("search"),
-    })
+    # v98: inherit ALL per-session settings from the main line -- work mode,
+    # think/search toggles (including None = mode default), pinned, group and
+    # tools_on. Only title/title_auto are replaced: mark the branch once, then
+    # let auto_title evolve it like any ordinary session.
+    new_meta = {k: v for k, v in meta.items()
+                if k in ("pinned", "group", "mode", "think", "search",
+                         TOOLS_STICKY_KEY)}
+    new_meta["title"] = "（分支）" + str(pending.get("topic") or "漂移话题")[:40]
+    new_meta["title_auto"] = True
+    write_session_meta(new_sid, new_meta)
 
     d_old = os.path.join(session_path(sid), CTX_DIR)
     d_new = os.path.join(session_path(new_sid), CTX_DIR)
@@ -3968,10 +3986,31 @@ def confirm_drift_split(sid, turn_id):
 
 
 def dismiss_drift_split(sid, turn_id):
-    """User declined: forget this proposal, leave main line byte-identical."""
+    """User declined: forget the proposal, restore the pre-drift title.
+
+    The user is saying "this topic did NOT drift", so the drift turn's
+    auto_title rename must be undone. v98: restore the title snapshotted at
+    set_drift_pending time -- the title before the drift turn hijacked it.
+    Guard: only when the title is STILL auto-managed; a human edit at any point
+    wins. We intentionally do not require the current title to still equal the
+    drift topic: in the real trace a later turn renamed it again while the card
+    was pending, and the user still expects "reject => back to the old topic".
+    meta.json only; the cached prefix and turns are untouched.
+    """
     pending = read_drift_pending(sid)
     if pending and str(pending.get("turn") or "") == str(turn_id or ""):
         dismiss_suggestion(sid, str(turn_id or ""))  # never re-propose same turn
+        before = str(pending.get("title_before") or "")
+        auto_before = bool(pending.get("title_auto_before"))
+        if before and auto_before:
+            try:
+                cur = read_session_meta(sid)
+                if cur.get("title_auto"):
+                    write_session_meta(sid, {"title": before, "title_auto": True})
+                    log("ctx drift main retitle (dismiss) sid=%s -> %s"
+                        % (sid, before))
+            except (OSError, Bad) as ex:
+                log("ctx drift dismiss retitle failed: %s" % scrub(str(ex)))
     clear_drift_pending(sid)
     log("ctx drift DISMISS sid=%s turn=%s (main untouched)" % (sid, turn_id))
     return {"ok": True}
