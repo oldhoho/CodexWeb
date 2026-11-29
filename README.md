@@ -114,7 +114,12 @@ SDK/JDK 路径可通过环境变量 `SDK` / `JDK` 覆盖（脚本内有默认值
 
 **v89**：两端修复"流式输出自动滚动无法打断"——CodexWeb 前端 `src/frontend/index.html` 加 `stickToBottom` 粘性跟随（贴底才滚、发送/切会话强制贴底、滚轮/拖动打断）；Lumetro AI 窗 `AiChatOverlay.kt` 在 `followStreamScroll` 异步回调二次校验 `followIntent` 并在拖动时中止平滑动画。另加标记解析容错（单闭合符 `⟧` 误用、未闭合截断仍正确提取 topic 且边界/召回保守为 false）。方案与验证清单见 `流式输出自动滚动修复方案.md`。
 
-**v93（当前版本 · 锚点成型 + 演化细判，修正 v92 起盘保护）**：补测发现 v92 的两个漏洞并修正——
+**v94（当前版本 · 确认漂移移出后跳转新会话）**：真机诊断包（FILE_1795923428375）验证 v93 漏斗全链跑通（锚点 formed_at=3、真漂移 J=0→pending→确认→SPLIT moved=2，缓存前缀不变）。按用户要求，确认「移出到独立会话」后直接跳到新会话：
+- CodexWeb 前端 `maybeDriftConfirm().decide(true)`：confirm 返回 `new_session` 后 `openSession(ns)`；Lumetro `AiConsoleClient.decideDriftSplit()` 接住返回值并 `switchSession(ns)`。旧会话只删漂移尾部、前缀冻结，不回切/不 re-anchor/recall（后端未改）。
+- 产物 `CodexWeb-v94-drift-jump.apk`、`Lumetro-drift-jump-20261129.apk`。`_ctx_p2_test.py` 全过、JS 语法检查通过、v2/v3 签名通过。
+- 注：marker 在回答后生成 + pending 门控跳过后续轮判定，"漂移检测滞后一轮"属机制固有；pending 期间用户回主线的轮次在确认时会被 `turns[start:]` 一并搬走（真机日志已复现），是否修正待定。
+
+**v93（锚点成型 + 演化细判，修正 v92 起盘保护）**：补测发现 v92 的两个漏洞并修正——
 - **问题 1（marker 脉冲）**：真实 API 三组演化序列（寒暄→正事/换算法/任务扩展/真漂移后追踪，共 20 轮×2）证明 `boundary` 是**切换轮的瞬时脉冲**，真漂移后下一轮立刻回 false（4/4）。所以任何"连续 true>N 轮"的容忍窗口都会 100% 漏掉真漂移——该方案作废。
 - **问题 2（起盘误报）**：寒暄→正事那轮 marker 报 true 2/2（契约把"无关新话题"定义为 true，寒暄与正事确实无关）；v92 固定 `turn<3` 保护只挡前 2 轮，寒暄≥3 轮时第 3 轮转正事会被误判漂移。
 - **修正 1 · 锚点成型替代固定轮数**：连续 `CTX_ANCHOR_FORM_F=2` 轮 `boundary=false` 时用这两轮 marker topic 的 `_entity_set` **交集**锁定锚点（real data：快排复杂度 + 快排最坏情况 → {快,排}），写 `ctx_anchor.json`（入 `NON_TURN_FILES`），锁定后不滚动。锚点未成型时所有 boundary=true 走 `warming_up` 不弹卡——寒暄转正事不再误报。

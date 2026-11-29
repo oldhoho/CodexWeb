@@ -1692,10 +1692,22 @@ async function maybeDriftConfirm(){
     '<div class="dc-body">是否把这段内容移出到独立会话？主线会保持原主题并继续沿用已缓存的前缀；移出的会话各自推进，不会回切。'+esc(ev)+'</div>'+
     '<div class="dc-btns"><button class="dc-move" type="button">移出到独立会话</button><button class="dc-keep" type="button">留在主线</button></div>';
   const decide=async(yes)=>{
-    try{ await api("POST", yes?"/api/topic/drift/confirm":"/api/topic/drift/dismiss",
+    let res=null;
+    try{ res=await api("POST", yes?"/api/topic/drift/confirm":"/api/topic/drift/dismiss",
       {session:session, turn:p.turn}); }catch(e){ toast("操作失败："+e.message); return; }
     el.remove(); scrollLog();
-    if (yes){ toast("已移出到独立会话，主线前缀保持不变"); loadSessions(); }
+    if (yes){
+      // v94: confirm returns new_session. Jump straight into it so the user
+      // lands where the moved turns now live; the main line keeps its frozen
+      // prefix and only loses the drift tail (no re-anchor / recall / cutback).
+      const ns = res && (res.new_session || res.newSession);
+      if (ns && /^s-\d{6}-\d{4}-[0-9a-z]{4}$/.test(ns)){
+        toast("已移出到独立会话，主线前缀保持不变");
+        await openSession(ns);
+      } else {
+        toast("已移出到独立会话，主线前缀保持不变"); loadSessions();
+      }
+    }
   };
   el.querySelector(".dc-move").onclick=()=>decide(true);
   el.querySelector(".dc-keep").onclick=()=>decide(false);
