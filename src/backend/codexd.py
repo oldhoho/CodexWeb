@@ -62,9 +62,7 @@ EFFORT_VALUES = ("minimal", "low", "medium", "high")
 WORK_MODES = {
     "full":   {"effort": "high",    "tools": True},
     "lite":   {"effort": "low",     "tools": True},
-    # v105: 纯对话模式已砍掉。`chat` 仅作为遗留 key 保留在 LEGACY_MODES 下，
-    # 让老会话 meta.json 里的 mode:"chat" 仍能读出并直连——但 UI 不再提供它，
-    # 新会话默认 secretary。会话自动管理只在 secretary 启用。
+    "chat":   {"effort": "minimal", "tools": False},
     "custom": {"effort": "medium",  "tools": True},
     # Phone control: NO free-form device access. The model may only pick from
     # user-authored skill modules and fill their declared parameters.
@@ -75,14 +73,10 @@ WORK_MODES = {
     "secretary": {"effort": "low", "tools": False},
 }
 # Modes that call the provider directly (no Codex CLI, no shell/tools).
-# v105: 纯对话模式已砍掉；secretary（助手）是唯一带会话自动管理的直连模式。
-# `chat` 保留仅为兼容老会话 meta.json（LEGACY_MODES）；no new session uses it.
+# Secretary belongs here: its persona/human memory is injected by _run_direct.
+# Routing it to Codex made it burn tool rounds and hit the 24-step cap.
 DIRECT_MODES = ("chat", "secretary")
-# Legacy mode keys: still readable from old session meta.json so those sessions
-# keep their exact prompt bytes / cached prefix. Never offered in any UI.
-LEGACY_MODES = ("chat",)
-DEFAULT_MODE = "secretary"           # v105: 新会话默认助手模式
-DIRECT_CHAT_MODEL = "deepseek-flash"  # direct modes call the configured model directly (thinking + web search)
+DIRECT_CHAT_MODEL = "deepseek-flash"  # pure-chat calls the configured model directly (V4.1: thinking + web search)
 CTX_DIR = ".cxweb"                  # per-session context-review records
 PIN_FILE = os.path.join(ROOT, "pin")
 SECRET_FILE = os.path.join(ROOT, ".session_secret")
@@ -156,10 +150,7 @@ SEC_RECORD_CONTRACT = (
 # by the (later) lifecycle step to archive topic cards + re-anchor the prefix.
 # P1 only parses + persists the marker; no archival/recall yet.
 CTX_OPEN, CTX_CLOSE = "⟦CTX⟧", "⟦/CTX⟧"
-# v105: 会话自动管理只在助手模式启用。`chat` 留在集合里仅为兼容老会话——
-# 它们的历史里已有 CTX marker，必须继续解析/重放才能保住缓存前缀字节。
-# 新会话一律 secretary；其他模式(full/lite/custom/device)从不注入契约。
-CTX_ALLOWED_MODES = ("secretary", "chat")   # chat = legacy only, never new
+CTX_ALLOWED_MODES = ("chat", "secretary")   # direct-call modes only in P1
 # Byte-stable: defined once, referenced by both the normal-mode prompt block
 # and the secretary frozen snapshot. Never build it from per-turn data.
 # Wording was empirically tuned against deepseek-flash and deepseek-v4-pro
@@ -529,7 +520,7 @@ AGENTS_MD = """# CodexWeb 工作区
 ## 联网检索（重要：本机国内网络无法直连外网）
 本机运行在中国移动网络下，**无法直接访问境外网站/搜索 RSS**（google/bing/duckduckgo/wikipedia 等外网抓取都会失败或超时），内置的联网抓取工具因此不可用。
 - **不要**用 curl/wget 去抓境外站点并反复重试——这是徒劳的，只会浪费 token 和时间。
-- 需要联网查最新信息时，请直接告诉用户：切换到「助手」模式并开启「联网搜索」开关。该模式使用 DeepSeek 服务端联网搜索（deepseek_web_search），搜索在 DeepSeek 服务器执行，只需连 api.deepseek.com，国内网络可用，且返回带引用来源。
+- 需要联网查最新信息时，请直接告诉用户：切换到「纯对话」模式并开启「联网搜索」开关。该模式使用 DeepSeek 服务端联网搜索（deepseek_web_search），搜索在 DeepSeek 服务器执行，只需连 api.deepseek.com，国内网络可用，且返回带引用来源。
 - 纯本地的文件读写、脚本、构建等仍在本工作区内正常进行（cwd 已锁定到当前会话）。
 """
 
@@ -863,8 +854,8 @@ def create_session():
     # Codex reads AGENTS.md at startup: tell it the device-control boundary so
     # "打开微信" uses `cxdevice openapp` instead of pointless shell probing.
     write_agents_md(p)
-    # v105: 新会话默认助手模式（会话自动管理 + 助手能力）。老会话仍可切其他模式。
-    write_session_meta(sid, {"pinned": False, "group": "", "title": "", "mode": DEFAULT_MODE})
+    # New sessions default to pure-chat mode; the user can switch per session.
+    write_session_meta(sid, {"pinned": False, "group": "", "title": "", "mode": "chat"})
     log("session create %s" % sid)
     return sid
 
@@ -879,11 +870,9 @@ def read_session_meta(sid):
         with open(meta_path(sid), encoding="utf-8") as f:
             d = json.load(f)
         if isinstance(d, dict):
-            mode = str(d.get("mode") or DEFAULT_MODE)
-            # v105: chat is gone from WORK_MODES but old sessions store it;
-            # accept LEGACY_MODES too so their prompt bytes stay byte-stable.
-            if mode not in WORK_MODES and mode not in LEGACY_MODES:
-                mode = DEFAULT_MODE
+            mode = str(d.get("mode") or "chat")
+            if mode not in WORK_MODES:
+                mode = "chat"
             return {"pinned": bool(d.get("pinned")),
                     "group": str(d.get("group") or ""),
                     "title": str(d.get("title") or ""),
@@ -895,7 +884,7 @@ def read_session_meta(sid):
     except (OSError, ValueError):
         pass
     return {"pinned": False, "group": "", "title": "", "title_auto": False,
-            "mode": DEFAULT_MODE,
+            "mode": "chat",
             "think": None, "search": None, TOOLS_STICKY_KEY: False}
 
 
@@ -1935,7 +1924,7 @@ class Runner:
         explicit = [i for i in (job.get("ctx", {}).get("injections") or [])
                     if isinstance(i, dict)]
         if not base or not key:
-            label = "助手" if str(job.get("ctx", {}).get("mode") or "") == "secretary" else "直连模式"
+            label = "助手" if str(job.get("ctx", {}).get("mode") or "") == "secretary" else "纯对话"
             self.emit(job, "error", {"message": label + "需要先在「设置 → 模型与 API」配置 Key 与 Base URL"})
             self._finish(job, None, "")
             return
@@ -2100,7 +2089,7 @@ class Runner:
         if job["stop"].is_set():
             # Stopped before the request even went out: finish immediately so
             # the turn is recorded and the slot released (no dangling busy).
-            self.diag = {"status": "已停止（直连，未发出请求）", "phase": "finished",
+            self.diag = {"status": "已停止（纯对话，未发出请求）", "phase": "finished",
                          "id": job["id"], "time": int(time.time()), "stopped": True}
             self._finish(job, 1, "")
             return
@@ -2173,7 +2162,7 @@ class Runner:
                         if ctx_managed:
                             shown = ctx_parse_marker(shown)[0]
                         self.emit(job, "stream", {"text": shown})
-                        self.diag = {"status": "运行中（直连流式输出 %d 字）" % len("".join(full)),
+                        self.diag = {"status": "运行中（纯对话流式输出 %d 字）" % len("".join(full)),
                                      "phase": "streaming", "id": job["id"],
                                      "time": int(time.time()),
                                      "elapsed": int(time.time() - t0),
@@ -2186,8 +2175,8 @@ class Runner:
                 hint = ("\n\n提示：深度思考/联网搜索需要 deepseek-flash（V4.1）模型。"
                         "若你用的是其他模型或第三方中转且不支持这些参数，请到设置改用官方 "
                         "https://api.deepseek.com + deepseek-flash，或关闭这两个开关。")
-            self.emit(job, "error", {"message": "直连请求失败：" + msg + hint})
-            self.diag = {"status": "直连请求失败", "phase": "finished",
+            self.emit(job, "error", {"message": "纯对话请求失败：" + msg + hint})
+            self.diag = {"status": "纯对话请求失败", "phase": "finished",
                          "stderr": msg[-2000:], "time": int(time.time())}
             self._finish(job, 1, msg)
             return
@@ -2244,13 +2233,13 @@ class Runner:
                     self.emit(job, "usage", {
                         "input_tokens": inp, "output_tokens": out,
                         "cached_input_tokens": cached})
-            self.diag = {"status": "已停止（直连）", "phase": "finished",
+            self.diag = {"status": "已停止（纯对话）", "phase": "finished",
                          "id": job["id"], "time": int(time.time()),
                          "stopped": True}
             self._finish(job, 1, "")
             return
         if not text:
-            self.emit(job, "error", {"message": "直连未返回内容，请检查模型与 Key"})
+            self.emit(job, "error", {"message": "纯对话未返回内容，请检查模型与 Key"})
             self._finish(job, 1, "empty reply")
             return
         self.emit(job, "message", {"text": text})
@@ -2289,7 +2278,7 @@ class Runner:
             caps_used.append("深度思考")
         if want_search:
             caps_used.append("联网搜索")
-        self.diag = {"status": "已完成（直连%s）" %
+        self.diag = {"status": "已完成（纯对话直连%s）" %
                      (" · " + "+".join(caps_used) if caps_used else ""),
                      "phase": "finished", "id": job["id"], "time": int(time.time()),
                      "elapsed": int(time.time() - t0), "exit": 0,
@@ -5307,8 +5296,8 @@ def configured_model():
 def map_reasoning_effort(effort):
     """Map our UI effort levels to DeepSeek's reasoning_effort.
     DeepSeek only accepts low/high/max; their own docs map minimal->low and
-    medium->high. Honouring the `minimal` setting is what keeps direct modes
-    cheap instead of silently paying for `high` on every turn."""
+    medium->high. Honouring this is what makes 纯对话's `minimal` setting
+    actually cheap instead of silently paying for `high` on every turn."""
     return {"minimal": "low", "low": "low", "medium": "high",
             "high": "high", "xhigh": "high", "max": "max"}.get(
                 str(effort or "").strip().lower(), "low")
