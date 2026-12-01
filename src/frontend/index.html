@@ -766,7 +766,6 @@ svg{display:block;flex-shrink:0}
               <div class="modeSeg" id="modeSeg">
                 <button data-mode="full">全能</button>
                 <button data-mode="lite">轻量</button>
-                <button data-mode="chat">纯对话</button>
                 <button data-mode="device">手机控制</button>
                 <button data-mode="custom">自定义</button>
                 <button data-mode="secretary">助手</button>
@@ -929,12 +928,11 @@ svg{display:block;flex-shrink:0}
           <h2>提示词与工作模式</h2><p>这里统一配置「发什么指令」和「怎么思考」。工作模式决定推理强度与各类指令开关，系统词预设决定注入的角色内容，二者共同影响每条发送给 Codex 的消息。</p>
         </div></div>
         <div class="panel"><h3>工作模式</h3>
-          <p>六个模式的名称与全部配置都能自定义，改动立即生效并保存在本机。选中一个模式，在下方改它的名字、说明、推理强度、思考/搜索/系统词开关，以及它携带的系统词预设；不同会话仍各自记住当前模式。「助手」模式的长期记忆在「我的助手」页管理。</p>
+          <p>五种模式的名称与全部配置都能自定义，改动立即生效并保存在本机。选中一个模式，在下方改它的名字、说明、推理强度、思考/搜索/系统词开关，以及它携带的系统词预设；不同会话仍各自记住当前模式。「助手」模式的会话自动管理在对话中自动运行，长期记忆在「我的助手」页管理。</p>
           <div class="modeWrap">
             <div class="modeSeg" id="promptModeSeg">
               <button data-mode="full">全能</button>
               <button data-mode="lite">轻量</button>
-              <button data-mode="chat">纯对话</button>
               <button data-mode="device">手机控制</button>
               <button data-mode="custom">自定义</button>
               <button data-mode="secretary">助手</button>
@@ -956,7 +954,7 @@ svg{display:block;flex-shrink:0}
             <span class="hint" id="customHint"></span>
             <button class="btn" id="modeResetBtn">恢复默认模式</button>
           </div>
-          <div class="note" id="modeNote">勾选「注入系统词」后，用「携带系统词」下拉选一份预设，该模式发送时就会把这份系统词加到消息前——不再需要全局/本会话的额外设置。<b>系统词</b>在此统一管理（左侧列表），本模式只是引用其中一份。<b>纯对话</b>默认不注入；你可为它单独勾选并指定，但会失去"零行李"的省 Token 优势。</div>
+          <div class="note" id="modeNote">勾选「注入系统词」后，用「携带系统词」下拉选一份预设，该模式发送时就会把这份系统词加到消息前——不再需要全局/本会话的额外设置。<b>系统词</b>在此统一管理（左侧列表），本模式只是引用其中一份。各直连模式默认不额外注入系统词（<b>助手</b>自带会话契约与画像，不可关闭）。</div>
         </div>
         <div class="promptLayout">
           <div class="promptList"><div class="navLabel">系统词预设</div><div class="promptItems" id="promptItems"></div>
@@ -1137,6 +1135,11 @@ async function loadCaps(){ try{ const r=await api("GET","/api/capabilities"); ca
 // and session meta.json validates against this set). Everything ELSE about a
 // mode — its display name, description, effort, think/search/inject switches and
 // the system prompt it carries — is user-editable and persisted in modeDefs.
+// v105: 纯对话模式已砍掉。`chat` 仅作兼容键保留——老会话 meta 里存的是
+// mode:"chat"，没有它 modeLabel() 会显示成裸 "chat"。UI 固定按钮已移除，
+// 新会话一律 secretary；它不会出现在任何模式选择器里。
+const LEGACY_MODE = "chat";
+const DEFAULT_MODE = "secretary";
 const MODE_DEFAULTS = {
   full:   {name:"全能",   effort:"high",    think:true,  search:true,  prompt:true},
   lite:   {name:"轻量",   effort:"low",     think:false, search:false, prompt:true},
@@ -1147,9 +1150,9 @@ const MODE_DEFAULTS = {
 };
 const MODE_LABEL_FALLBACK = {
   full:"全部工具 + 高强度推理", lite:"基础工具 + 低推理",
-  chat:"极简直连 API，零系统提示/零工具，最省 Token",
+  chat:"（遗留模式）纯对话直连",
   device:"从技能模块编排流程，不能自由操控手机", custom:"自定义选项",
-  secretary:"跨会话私人助手，长期记忆 + 稳定人格",
+  secretary:"会话自动管理 + 跨会话私人助手（长期记忆 + 稳定人格）",
 };
 // modeDefs[key] = {name, desc, effort, think, search, prompt, promptId}
 //   promptId = id of the system-prompt preset this mode carries; "" = none.
@@ -1205,10 +1208,10 @@ function resetModeDefs(){
   modeDefs = freshModeDefs(); saveModeDefs(); renderMode(); renderPrompts();
   toast("工作模式已恢复默认");
 }
-// New installs start in pure-chat (lean, direct API). Per-session mode is
+// v105: 新安装默认助手模式（会话自动管理 + 助手能力）。Per-session mode is
 // remembered in meta.json and restored on open; the global value is the fallback.
-let workMode = localStorage.getItem("cx.workMode") || "chat";
-if (!MODE_DEFAULTS[workMode]) workMode = "chat";
+let workMode = localStorage.getItem("cx.workMode") || DEFAULT_MODE;
+if (!MODE_DEFAULTS[workMode]) workMode = DEFAULT_MODE;
 // running token usage accumulator (for the usage chip / review)
 let usageTotals = {input:0, cached:0, output:0, turns:0};
 // 实测（build/_cache_switch_test.py）：同一会话内切换 thinking 会让请求顶层
@@ -2134,7 +2137,7 @@ function applyRemoteMeta(m){
     const wantSearch = typeof m.search==="boolean" ? m.search : null;
     // 服务端把覆盖清成 null 时，必须同步删掉本机会话残留。否则下次
     // loadQuickOverrides() 会从 localStorage 把旧的 false 复活，压住模式默认
-    // （表现就是：启动器里把纯对话联网设为开，切回 Web 又变关）。
+    // （表现就是：启动器里把直连模式联网设为开，切回 Web 又变关）。
     // 这一步必须在早退之前：即便 UI 状态没变化，也要清掉残留。
     for (const [kind,v] of [["think",wantThink],["search",wantSearch]]){
       if (typeof v==="boolean") localStorage.setItem(quickKey(kind), v?"1":"0");
@@ -2259,7 +2262,7 @@ async function maybeSuggestMode(){
     if (turnCount < 4) return;
     const recentUser=msgs.slice(-8).filter(m=>m.role==="user").map(m=>m.content||"").join("\n");
     if (EXPLAIN_ONLY_RE.test(recentUser)) return;
-    // 关键：当前模式若已具备所需能力（例如用户把纯对话的联网打开了），不打扰。
+    // 关键：当前模式若已具备所需能力（例如用户把助手的联网打开了），不打扰。
     const miss=neededCaps(recentUser).filter(c=>!modeCan(workMode,c));
     if (!miss.length) return;
     if (suggestCfg.policy==="cautious"){
@@ -2478,7 +2481,7 @@ async function send(){
   const st = await refreshApiStatus(false);
   if (isPlain){
     if (!st || !st.direct_ok){
-      toast((workMode==="device"?"手机控制":workMode==="secretary"?"助手":"纯对话")+"需要先到「设置 → 模型与 API」填写 Key 与 Base URL");
+      toast((workMode==="device"?"手机控制":workMode==="secretary"?"助手":"直连模式")+"需要先到「设置 → 模型与 API」填写 Key 与 Base URL");
       switchTool("settings"); return;
     }
   } else {
@@ -2502,9 +2505,9 @@ async function send(){
   const injections = [];   // logged for the context-review view
   const thinkText = "请进行充分、逐步的深入分析，展示你的思考过程与依据。";
   const searchText = "请尽可能利用可用工具联网检索最新信息并注明来源，再作答。";
-  // System prompt is carried by the mode itself. It applies to ALL modes —
-  // including 纯对话 — but only when the user explicitly enabled it on that
-  // mode and picked a preset. By default 纯对话 carries nothing (zero luggage).
+  // System prompt is carried by the mode itself. It applies to all direct modes
+  // but only when the user explicitly enabled it on that mode and picked a preset.
+  // The default 助手 mode carries its own compiled persona + session contract.
   const sys = effectiveSystemPrompt();
   let sysPrompt = "";
   if (isPlain){
@@ -2983,9 +2986,9 @@ async function newSession(){
     pendingAttachments=[]; renderAttachments();
     $("chatLog").textContent=""; setEmpty(true);
     usageTotals={input:0,cached:0,output:0,turns:0}; renderUsageChip();
-    setWorkMode("chat", true);   // new sessions default to pure-chat
-    switchTool("chat");
-    loadSessions(); toast("已创建新会话 "+session+"（纯对话模式）");
+    setWorkMode(DEFAULT_MODE, true);   // v105: 新会话默认助手模式
+    switchTool("chat");                 // "chat" is the 对话 page id, not a mode
+    loadSessions(); toast("已创建新会话 "+session+"（助手模式）");
   }catch(e){ toast(e.message); }
 }
 async function clearWorkspace(id){
@@ -3115,7 +3118,7 @@ function renderReview(){
       "历史逐轮原样追加（含联网搜索的引用状态），同一天的日期标记只写一次；"+
       "记忆与历史摘要冻结成快照，只在超出预算时重锚。因此除重锚那一轮外，旧前缀每轮都能复用。"+
       "当前命中率 "+rate+"%。"+
-      "<b>注意</b>：纯对话文本很短、常低于缓存的最小门槛（约 128～1024 tok），"+
+      "<b>注意</b>：会话文本很短、常低于缓存的最小门槛（约 128～1024 tok），"+
       "或两次发送间隔太久缓存已过期，命中都会是 0——这属正常，不代表有隐藏内容被发送。";
     list.textContent="";
     turns.slice().reverse().forEach((t,idx)=>{
@@ -3794,7 +3797,7 @@ function renderInject(){
   const cfg=modeCfg();
   const bound=cfg.prompt ? (promptList.find(p=>p.id===cfg.promptId)||{}).name : "";
   const hint = !cfg.prompt
-    ? "当前模式「"+esc(cfg.name||modeLabel(workMode))+"」未开启系统词注入（纯对话默认如此，最省 Token）。"
+    ? "当前模式「"+esc(cfg.name||modeLabel(workMode))+"」未开启额外系统词注入（助手自带会话契约与画像，无需在此开启）。"
     : bound
       ? "当前模式「"+esc(cfg.name||modeLabel(workMode))+"」发送时会注入系统词："+esc(bound)+"。可在上方模式配置里改选。"
       : "当前模式已开启注入但还没选系统词，请在上方「携带系统词」里选一份预设。";
@@ -4249,11 +4252,11 @@ async function renderGuide(){
   <li><b>失控保护</b>：运行中的用量条会实时显示耗时 / 工具步数 / Token。单条指令若连续执行 24 步工具、累计 20 万 tok 或超过 6 分钟，会自动停止以防循环消耗；过程步骤会折叠，不再刷屏。遇到复杂任务请拆成多条消息分次执行。</li>
 </ol>
 <h2>五种工作模式（全部可自定义）</h2>
-<p>模式通过 <code>推理强度</code> 和注入指令的多少来真实影响消耗。纯对话每轮直连 DeepSeek，携带本会话历史；Codex 模式每轮是新进程。<b>六个模式的名称、说明、推理强度、深度思考/联网/系统词开关，以及各自携带的系统词，都能在「提示词与工作模式」页自由修改</b>，改完立即生效、自动保存在本机；只有内部标识固定（后端需要它区分直连 / 技能编排 / Codex 三条执行路径）。点「恢复默认模式」可一键还原。</p>
+<p>模式通过 <code>推理强度</code> 和注入指令的多少来真实影响消耗。<b>助手</b>是唯一带会话自动管理（话题追踪 / 标题 / 主题漂移）的直连模式，也是新会话默认；其他模式不带会话自动管理。Codex 模式每轮是新进程。<b>五种模式的名称、说明、推理强度、深度思考/联网/系统词开关，以及各自携带的系统词，都能在「提示词与工作模式」页自由修改</b>，改完立即生效、自动保存在本机；只有内部标识固定（后端需要它区分助手直连 / 技能编排 / Codex 三条执行路径）。点「恢复默认模式」可一键还原。「纯对话」模式已移除，老会话仍按原样直连、前缀不变。</p>
 <ul>
-  <li><b>全能</b>（出厂默认）：高强度推理（high）+ 深度思考 + 联网 + 系统词 —— 极致能力，Token 最高。注意：本机国内网络无法直连外网，Codex 内置的外网抓取工具不可用；需要联网请改用纯对话 + 联网搜索。</li>
-  <li><b>轻量</b>（出厂默认）：低推理（low）+ 系统词 —— 日常平衡。</li>
-  <li><b>纯对话</b>（出厂默认）：极简推理（minimal→服务端 low），默认零注入、极致省 Token。顶部的<b>深度思考 / 联网搜索</b>开关是<b>真实 API 能力</b>：深度思考启用 DeepSeek 的 <code>thinking</code>（先推理再答，可展开思考过程），强度按模式映射（minimal/low→low，medium/high→high，max→max）；联网搜索启用 <code>deepseek_web_search</code> 服务端联网，搜索在 DeepSeek 服务器执行、<b>国内网络可用</b>，回答附来源引用。当前日期/星期/地点/语言按 DeepSeek 官方做法通过 <code>latest_reminder</code> 元信息传给模型（随历史回传、不污染缓存），因此模型能正确知道"今天"，不再凭旧记忆作答；是否真的联网由模型按问题自行判断（这是官方 API 的设计，无法强制指定）；开启后会在 system 中<b>声明该能力</b>，因此你直接问"你能联网吗"时它会如实回答"可以"（此前缺这条声明，模型会凭训练印象否认）。需官方 deepseek-flash 模型。你也可给它单独勾选系统词，但会失去"零行李"优势。</li>
+  <li><b>全能</b>：高强度推理（high）+ 深度思考 + 联网 + 系统词 —— 极致能力，Token 最高。注意：本机国内网络无法直连外网，Codex 内置的外网抓取工具不可用；需要联网请改用助手模式 + 联网搜索。</li>
+  <li><b>轻量</b>：低推理（low）+ 系统词 —— 日常平衡。</li>
+  <li><b>助手</b>（出厂默认）：会话自动管理 + 跨会话私人助手。每轮在回复末尾输出隐藏的 <code>⟦CTX⟧</code> 标记，用于话题追踪、自动标题与主题漂移检测；同时在「我的助手」页维护长期记忆（助手画像 / 用户档案 / 工作日志）。顶部的<b>深度思考 / 联网搜索</b>开关是<b>真实 API 能力</b>：深度思考启用 DeepSeek 的 <code>thinking</code>（先推理再答，可展开思考过程），强度按模式映射（low→low，high→high，max→max）；联网搜索启用 <code>deepseek_web_search</code> 服务端联网，搜索在 DeepSeek 服务器执行、<b>国内网络可用</b>，回答附来源引用。当前日期/星期/地点/语言按 DeepSeek 官方做法通过 <code>latest_reminder</code> 元信息传给模型（随历史回传、不污染缓存），因此模型能正确知道"今天"；是否真的联网由模型按问题自行判断（官方 API 的设计，无法强制指定）；开启后会在 system 中<b>声明该能力</b>，直接问"你能联网吗"时它会如实回答"可以"。需官方 deepseek-flash 模型。</li>
   <li class="hint" style="list-style:none;margin-left:-18px"><b>缓存稳定性</b>：会话首次开启联网搜索后，搜索工具定义会<b>在本会话内固定保留</b>，之后关闭开关只禁用实际联网（<code>tool_choice:none</code>），不再改动提示词前缀。系统词作为第一条独立 system 消息发送、历史按实际发出的内容原样回传，联网轮次的引用/工具状态也原样带回；按官方文档，历史思考过程不进入后续上下文，因此不再回传（既省 Token，也避免前缀漂移）。同一天的日期标记只写一次（对齐官方 chat-demo）。</li>
   <li><b>手机控制</b>（出厂默认）：不走 Codex，也<b>不能自由操控手机</b>；用一次轻量直连调用，从你自制的技能模块里挑一个流程、填好参数，再按白名单确定性执行（详见下节）。</li>
   <li><b>自定义</b>（出厂默认）：逐项选择推理强度、深度思考、联网、系统词注入 —— 按需组合。你还可以把它改名成任意用途（如"写周报""审合同"），并绑定专属系统词，相当于一个自定义角色模式。</li>
@@ -4263,7 +4266,7 @@ async function renderGuide(){
 <ul>
   <li>输入框上方「工作模式」同行显示累计 Token 与缓存命中率（点它进上下文审查）；最新一轮下方有用量卡片，列出输入/缓存命中/未命中/输出，旧轮次的卡片自动收起以节省对话空间（完整数据仍可在上下文审查逐轮查看）。</li>
   <li>「会话历史审查」与会话管理已整合：在会话管理每行点「审查历史」，或点用量气泡进入，顶部下拉可切换要审查的会话。逐轮展示：用户输入原文、注入了哪些指令、传入的 Prompt、模型输出、推理、命令、文件变更与原始 usage；可展开、复制全部。这些记录<b>就是会话的对话历史本身</b>（同一份 <code>.cxweb/</code> 文件，密钥自动屏蔽），因此「删除本轮」会真正删掉那一轮对话、「清空本会话历史」会清空该会话全部对话（操作前自动备份，但不可撤销）。</li>
-  <li><b>缓存命中如何生效</b>：DeepSeek/兼容端点只对"从第 0 个 token 起完全相同的前缀"按命中价（约 1/10）计费。纯对话模式把系统词固定为第一条消息、记忆与历史摘要冻结为快照，历史按实际发出的文本逐轮追加（含联网引用状态），仅本轮输入在末尾变化；摘要会在历史超出预算时偶尔重锚（那一轮可能不命中）。切换模式/思考/搜索开关不会改写工具定义或历史前缀。若命中率长期为 0，通常是文本太短未达缓存门槛、两次发送间隔过久缓存过期，或端点未返回缓存字段——均属正常，不会额外扣费。</li>
+  <li><b>缓存命中如何生效</b>：DeepSeek/兼容端点只对"从第 0 个 token 起完全相同的前缀"按命中价（约 1/10）计费。助手模式把系统词冻结为会话级快照（画像与会话契约只在首次生成，之后跨轮字节不变）、记忆与历史摘要冻结为 anchor，历史按实际发出的文本逐轮追加（含联网引用状态），仅本轮输入在末尾变化；摘要会在历史超出预算时偶尔重锚（那一轮可能不命中）。切换思考/搜索开关不会改写工具定义或历史前缀。若命中率长期为 0，通常是文本太短未达缓存门槛、两次发送间隔过久缓存过期，或端点未返回缓存字段——均属正常，不会额外扣费。</li>
   <li><b>关于记录</b>：审查记录与会话历史是同一份数据，每轮对话都会自动保存，无需也无法单独关闭（旧版「记录开关」关闭后对话不落盘、重开即丢失，已移除）。若只想精简上下文而不删历史，可用「上下文压缩」；删除/清空的备份在 <code>backups/</code> 目录。</li>
   <li><b>消息操作（图标按钮，参照 DeepSeek / WorkBuddy）</b>：<b>AI 回复</b>下方有四个图标——<b>复制</b>、<b>重新生成</b>（用原来的问题重新请求一次，旧轮次删除并自动备份，新回答出现在末尾）、<b>分享</b>（调起系统分享把文本发给微信/备忘录；浏览器环境自动降级为复制）、<b>收藏</b>（星标高亮）；<b>用户消息</b>下方只有<b>复制</b>与<b>修改</b>——点修改后气泡变成可编辑框（Enter 发送、Shift+Enter 换行、Esc 取消），点「发送」会从这一轮起（含它的回答及之后所有对话）整体删除并自动备份，再用改后的内容重新请求，更早的对话保留，与 DeepSeek 的编辑语义一致。审查与单轮删除归入「会话历史审查」页，保持对话区简洁。收藏写入全局配置 <code>config.json</code>，在「会话管理」页顶部的「我的收藏」可点「定位」跳回原消息；该配置带 <code>base_rev</code> 乐观锁：多端同时修改时，后写的一方会收到 409 并自动在最新状态上重试，不会互相覆盖。</li>
   <li><b>多端同步</b>：对话页在前台且空闲时，每 4 秒只拉取会话元信息（模式/标题/开关）和一个极小的历史签名；签名变化才重新读取历史并刷新气泡，<b>只拉取不回写</b>。运行中执行中（busy）自动跳过，由 SSE 流式通道独占消息展示，避免重复渲染与写入回环。</li>
@@ -4274,7 +4277,7 @@ async function renderGuide(){
 <ul>
   <li><b>终端</b>：直接在 proot 沙箱里执行 shell 命令，输出实时流式回传；长任务（如 <code>apk add</code> 拉 Java）在后台运行、不会超时，可用 ↑↓ 翻历史。工作目录锁定在当前会话，输出上限 512KB。</li>
   <li><b>工具环境</b>：抓包 / APK 页点「探测环境」列出各工具可用或缺失，<b>缺失项默认勾选</b>，按需取消后「安装勾选」，或勾选已装工具「卸载勾选」。操作后自动重新探测刷新状态。可用工具按 Alpine v3.20 仓库实际情况选取（抓包：tcpdump、dig；APK：Java、apktool、jadx）。<b>apktool 与 jadx 的官方 jar 已内置在 APK 内</b>，安装时离线复制、无需访问 GitHub；tshark / aapt / aapt2 / apksigner 在本仓库不存在，已移除以免误导。安装会自动重试 apk 数据库锁冲突（最多 4 次，间隔 2 秒），多个安装任务在后端排队，避免「Unable to lock database」；完成后<b>以重新探测结果为准</b>，探测仍缺失会明确标红，不会只报一个退出码 0。</li>
-  <li><b>系统词注入</b>（已简化）：系统词由<b>当前工作模式直接携带</b>——在该模式配置里勾选「注入系统词」，再用「携带系统词」下拉选一份预设即可；关闭开关即不注入。取消了旧版的"全局/本会话"多选与会话绑定，逻辑更清晰。系统词作为指令前缀随消息发送，<b>所有模式（含纯对话）都支持</b>，但只有显式勾选才注入；系统词不会出现在你的消息气泡里，可在「会话历史审查」逐轮查看。预设统一在「提示词与工作模式」页左侧管理，同一份可被多个模式共用，改一处全部生效。</li>
+  <li><b>系统词注入</b>（已简化）：系统词由<b>当前工作模式直接携带</b>——在该模式配置里勾选「注入系统词」，再用「携带系统词」下拉选一份预设即可；关闭开关即不注入。取消了旧版的"全局/本会话"多选与会话绑定，逻辑更清晰。系统词作为指令前缀随消息发送，<b>各直连模式都支持</b>，但只有显式勾选才注入；系统词不会出现在你的消息气泡里，可在「会话历史审查」逐轮查看。预设统一在「提示词与工作模式」页左侧管理，同一份可被多个模式共用，改一处全部生效。</li>
 </ul>
 <h2>手机控制（模块 DIY + 技能编排，免 root）</h2>
 <p><b>设计变更</b>：已取消「AI 全自动操控手机」。原先多轮视觉试探既费 Token 又难中断、风险高；现在改为<b>用户自制技能模块 + AI 一次性编排、确定性执行</b>。</p>
