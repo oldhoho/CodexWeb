@@ -4116,6 +4116,35 @@ def confirm_drift_split(sid, turn_id):
         os.unlink(src)
         moved.append(rid)
 
+    # v107: inherit the assistant's frozen system snapshot together with the
+    # moved turns. Without this the branch has turns but no secretary_prefix.txt,
+    # so _run_direct sees `has_memory = seeded or not list_context` == False and
+    # silently falls back to the bare CTX-direct path -- the LOG/NOTE record
+    # contract is never injected, the model never emits memory markers, and the
+    # user's assistant profile/worklog stays empty forever on every branch.
+    # Copy verbatim bytes so the branch's cold-start prefix is byte-identical
+    # to the main line's snapshot (zero churn beyond the unavoidable split).
+    src_snap = sec_session_prompt_path(sid)
+    if os.path.isfile(src_snap):
+        try:
+            with open(src_snap, "rb") as f:
+                snap_raw = f.read()
+            # Binary atomic copy: text-mode write() would translate \n on
+            # Windows and break byte-for-byte equality with the main line's
+            # frozen snapshot (the Linux device never has this issue).
+            dst = sec_session_prompt_path(new_sid)
+            tmp = dst + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(snap_raw)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, dst)
+            log("ctx drift split inherited assistant snapshot sid=%s -> %s (%d chars)"
+                % (sid, new_sid, len(snap_raw)))
+        except (OSError, UnicodeError) as ex:
+            log("ctx drift snapshot inherit failed: %s" % scrub(str(ex)))
+
     clear_drift_pending(sid)
     # v97: the drift turn hijacked the MAIN title via auto_title on its own turn
     # (e.g. "玉米上天"). The drift content is now gone from the main line, so
