@@ -61,21 +61,22 @@ ASYNC_JOB_TTL = 3600
 EFFORT_VALUES = ("minimal", "low", "medium", "high")
 WORK_MODES = {
     "full":   {"effort": "high",    "tools": True},
-    "lite":   {"effort": "low",     "tools": True},
-    "chat":   {"effort": "minimal", "tools": False},
+    "chat":   {"effort": "minimal", "tools": False},   # direct + assistant memory (session mgmt)
     "custom": {"effort": "medium",  "tools": True},
     # Phone control: NO free-form device access. The model may only pick from
     # user-authored skill modules and fill their declared parameters.
     "device": {"effort": "minimal", "tools": False},
-    # Personal secretary: direct API + cross-session compiled memory. The mode
-    # itself is lean (no tools); persona/human are injected by _run_direct from
-    # the compiled files, so they enter the frozen prefix byte-stably.
-    "secretary": {"effort": "low", "tools": False},
 }
+# v106: 助手(secretary)能力与会话管理已迁入 chat；轻量(lite)模式移除。
+# Legacy keys stay readable from old sessions' meta.json so their EXACT prompt
+# bytes stay stable -- no new session ever gets these modes. A legacy secretary
+# session keeps its frozen snapshot and assistant-memory path; a legacy lite
+# session keeps its Codex-CLI path.
+LEGACY_MODES = ("secretary", "lite")
 # Modes that call the provider directly (no Codex CLI, no shell/tools).
-# Secretary belongs here: its persona/human memory is injected by _run_direct.
-# Routing it to Codex made it burn tool rounds and hit the 24-step cap.
-DIRECT_MODES = ("chat", "secretary")
+# chat carries the assistant memory now; routing it to Codex made a simple
+# question burn tool rounds and hit the 24-step cap.
+DIRECT_MODES = ("chat", "secretary")   # secretary = legacy-only, never new
 DIRECT_CHAT_MODEL = "deepseek-flash"  # pure-chat calls the configured model directly (V4.1: thinking + web search)
 CTX_DIR = ".cxweb"                  # per-session context-review records
 PIN_FILE = os.path.join(ROOT, "pin")
@@ -150,7 +151,10 @@ SEC_RECORD_CONTRACT = (
 # by the (later) lifecycle step to archive topic cards + re-anchor the prefix.
 # P1 only parses + persists the marker; no archival/recall yet.
 CTX_OPEN, CTX_CLOSE = "⟦CTX⟧", "⟦/CTX⟧"
-CTX_ALLOWED_MODES = ("chat", "secretary")   # direct-call modes only in P1
+# v106: chat now carries BOTH session management and assistant memory.
+# secretary stays only for legacy sessions (their frozen bytes must not churn).
+# custom can opt in per-session via the ctx_managed/memory/direct switches.
+CTX_ALLOWED_MODES = ("chat", "secretary", "custom")
 # Byte-stable: defined once, referenced by both the normal-mode prompt block
 # and the secretary frozen snapshot. Never build it from per-turn data.
 # Wording was empirically tuned against deepseek-flash and deepseek-v4-pro
@@ -871,7 +875,7 @@ def read_session_meta(sid):
             d = json.load(f)
         if isinstance(d, dict):
             mode = str(d.get("mode") or "chat")
-            if mode not in WORK_MODES:
+            if mode not in WORK_MODES and mode not in LEGACY_MODES:
                 mode = "chat"
             return {"pinned": bool(d.get("pinned")),
                     "group": str(d.get("group") or ""),
@@ -912,7 +916,7 @@ def write_session_meta(sid, meta):
     for k in ("think", "search"):
         if k in cur:
             cur[k] = bool(cur[k])
-    if cur.get("mode") not in WORK_MODES:
+    if cur.get("mode") not in WORK_MODES and cur.get("mode") not in LEGACY_MODES:
         cur["mode"] = "chat"
     write_private(p, json.dumps(cur, ensure_ascii=False))
     return cur
@@ -1814,6 +1818,9 @@ class Runner:
                     "attachments": opts.get("attachments", []),
                     "think": opts.get("think", False),
                     "search": opts.get("search", False),
+                    "memory": opts.get("memory", False),
+                    "ctx_managed": opts.get("ctx_managed", False),
+                    "direct": opts.get("direct", False),
                     "ts": int(time.time()),
                 },
             }
@@ -1934,15 +1941,30 @@ class Runner:
         ctx["prompt_sent"] = job["prompt"]
         sid = job["sid"]
         caps = read_caps()
-        # Secretary mode: replace the (empty) client system prompt with a
-        # SESSION-FROZEN snapshot of persona + human + the record contract.
+        # v106: mode -> CAPABILITY. 助手能力(persona/human + 记录契约)与会话管理
+        # 已迁入 chat；以能力开关判定，模式名只保留 legacy 兼容。
+        #  - legacy secretary: 其冻结字节必须保持 -> 继续走助手路径
+        #  - chat: 仅"全新会话"(无快照、无历史 turns)才 seed 助手冻结快照并启用
+        #    记忆；老 chat 会话没有快照 -> 保持 v104 的 CTX 直注前缀，零 churn。
+        #  - custom: 由客户端 per-session 开关 memory/ctx_managed 决定。
         # The snapshot is seeded once on the session's first assistant turn;
         # later edits/compiles never change these bytes, so the cached prefix
-        # survives profile maintenance. Only a new session picks up updates.
+        # survives profile maintenance.
         ctx_mode_now = str(job.get("ctx", {}).get("mode") or "")
-        is_secretary = ctx_mode_now == "secretary"
-        # Direct-chat modes that carry the CTX lifecycle contract (P1).
-        ctx_managed = ctx_mode_now in CTX_ALLOWED_MODES
+        is_legacy_sec = ctx_mode_now == "secretary"
+        if is_legacy_sec:
+            has_memory = True
+            ctx_managed = True
+        elif ctx_mode_now == "chat":
+            seeded = os.path.exists(sec_session_prompt_path(sid))
+            has_memory = seeded or not list_context(sid, limit=1)
+            ctx_managed = True
+        elif ctx_mode_now == "custom":
+            has_memory = bool(job["ctx"].get("memory"))
+            ctx_managed = bool(job["ctx"].get("ctx_managed"))
+        else:
+            has_memory = False
+            ctx_managed = False
         # v101: persist the EXACT bytes put on the wire, including v88's
         # per-turn marker demand. Replaying the pure `prompt_sent` used to
         # drop those 114 chars at every turn boundary, so request N+1 always
@@ -1950,7 +1972,7 @@ class Runner:
         # wire copy is byte-identical across turns -> stays in the cached
         # prefix. `prompt_sent` itself stays pure for the UI / marker strip.
         ctx["prompt_sent_wire"] = compose_sent_prompt(job["prompt"], ctx_managed)
-        if is_secretary:
+        if has_memory:
             ctx["system_prompt"] = sec_session_prompt(job["sid"])
         # tools stickiness is still needed: declaring the web-search schema
         # changes the request prefix, so once a session enables it we keep it.
@@ -1988,7 +2010,9 @@ class Runner:
         # Secretary carries CTX_CONTRACT in its frozen snapshot; normal chat
         # gets it injected here. Both are byte-stable. Other modes (via codex
         # CLI) are out of scope for P1 and get no contract.
-        want_ctx_contract = ctx_managed and not is_secretary
+        # 有助手记忆时 CTX 契约已在冻结快照内（sec_system_prompt 末尾追加），
+        # 不可重复注入；老 chat 会话走此处的直注路径，字节与 v104 完全一致。
+        want_ctx_contract = ctx_managed and not has_memory
         messages, parts, ctxinfo = build_cacheable_context(
             sid, caps, with_reminder=use_reminder,
             system_prompt=str(ctx.get("system_prompt") or ""),
@@ -2155,7 +2179,7 @@ class Runner:
                         # Secretary: hide ⟦LOG⟧/⟦NOTE⟧ directives mid-stream so
                         # they never flash in the UI (final message is clean).
                         shown = "".join(full)
-                        if is_secretary:
+                        if has_memory:
                             shown = sec_parse_markers(shown)[0]
                         # Hide ⟦CTX⟧ mid-stream too, for every managed mode,
                         # so the trailing directive never flashes in the UI.
@@ -2192,7 +2216,7 @@ class Runner:
         # Secretary: strip ⟦LOG⟧/⟦NOTE⟧ markers from the visible/persisted reply
         # and append their bodies to the material files. Clean text is what
         # enters the cached prefix on later turns -- no directives leak in.
-        if is_secretary:
+        if has_memory:
             text, sec_logs, sec_notes = sec_parse_markers(text)
             for entry in sec_logs:
                 sec_append_log(entry)
@@ -2220,7 +2244,11 @@ class Runner:
         # and the review page still read the stripped `assistant_msg`, so no
         # directive ever leaks to the UI. Non-managed modes have no marker and
         # store nothing extra (amsg is already byte-identical to raw_text).
-        if ctx_managed and not is_secretary and raw_text != text:
+        # v106: 去掉旧的 `not is_secretary` 排除——那会让带记忆的会话把已剥离
+        # marker 的干净文本回放给模型，正是诊断出的 marker 率退化机制根源。
+        # 现在所有 managed 会话都保存含 CTX/LOG/NOTE 原始字节的 wire；UI/审查
+        # 仍读 stripped 的 assistant_msg，指令不会泄漏到界面。
+        if ctx_managed and raw_text != text:
             ctx["assistant_msg_wire"] = {"content": raw_text}
         if job["stop"].is_set():
             # User stopped the stream. Keep any partial reply so this turn is
@@ -2433,7 +2461,9 @@ class Runner:
         # v75 registered the mode and injected its compiled memory in
         # _run_direct, but _dispatch still fell through to `codex exec`, so a
         # simple question triggered 24 shell commands and the tool-round cap.
-        if mode in DIRECT_MODES:
+        # v106: custom mode can opt into the direct API path. chat/direct modes
+        # always bypass Codex. Legacy secretary stays direct (frozen bytes).
+        if mode in DIRECT_MODES or (mode == "custom" and job.get("ctx", {}).get("direct")):
             self._run_direct(job)
             return
         # Phone control orchestrates user-authored skill modules (no Codex).
@@ -6325,16 +6355,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise Bad("单条消息过长（%d 字，上限 %d）。请把内容拆成多条发送，"
                           "超大文件请用附件。" % (len(prompt), MAX_PROMPT_CHARS))
             mode = body.get("mode", "full")
-            if mode not in WORK_MODES:
+            if mode not in WORK_MODES and mode not in LEGACY_MODES:
                 mode = "full"
             # Duplicate submissions are collapsed inside Runner.start (under
             # the same lock as the busy check) so a busy-rejected message does
             # not poison the cache for a legitimate retry.
             if attachments:
                 prompt = attachment_header(sid, attachments) + prompt
-            effort = body.get("effort", WORK_MODES[mode]["effort"])
+            # legacy modes (secretary/lite) are no longer in WORK_MODES; keep
+            # an effort fallback so their old clients/sessions still send.
+            default_effort = WORK_MODES.get(mode, {}).get("effort", "medium")
+            effort = body.get("effort", default_effort)
             if effort not in EFFORT_VALUES:
-                effort = WORK_MODES[mode]["effort"]
+                effort = default_effort
             opts = {
                 "user_input": str(body.get("user_input") or prompt)[:200000],
                 # Mode-carried system prompt travels separately so it can sit
@@ -6349,6 +6382,11 @@ class Handler(BaseHTTPRequestHandler):
                 # real `thinking` param + `deepseek_web_search` server tool.
                 "think": body.get("think") is True,
                 "search": body.get("search") is True,
+                # v106: custom-mode capability switches. Absent/false => off,
+                # so every other mode keeps its exact prior behaviour.
+                "memory": body.get("memory") is True,
+                "ctx_managed": body.get("ctx_managed") is True,
+                "direct": body.get("direct") is True,
             }
             job = RUNNER.start(sid, prompt, opts)
             return self.send_json({"job": job["id"], "session": job["sid"]}, 201)

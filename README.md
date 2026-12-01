@@ -11,7 +11,7 @@
 
 ## 功能
 
-- **多种工作模式**：纯对话（极简直连）、轻量基础工具、全能、手机控制（Shizuku）、custom
+- **四种工作模式**：纯对话（直连+会话自动管理+助手长期记忆，默认）、全能、手机控制（Shizuku）、自定义（可开关会话管理/助手记忆/直连API）
 - **DeepSeek 原生能力**：深度思考（`thinking` 参数）、智能搜索（`deepseek_web_search` 工具）、流式输出与推理展示
 - **会话管理**：全局搜索、置顶分组、自动标题、重命名、批量删除/清空、消息收藏、历史审查
 - **消息操作**（DeepSeek/WorkBuddy 风格图标）：
@@ -114,7 +114,9 @@ SDK/JDK 路径可通过环境变量 `SDK` / `JDK` 覆盖（脚本内有默认值
 
 **v89**：两端修复"流式输出自动滚动无法打断"——CodexWeb 前端 `src/frontend/index.html` 加 `stickToBottom` 粘性跟随（贴底才滚、发送/切会话强制贴底、滚轮/拖动打断）；Lumetro AI 窗 `AiChatOverlay.kt` 在 `followStreamScroll` 异步回调二次校验 `followIntent` 并在拖动时中止平滑动画。另加标记解析容错（单闭合符 `⟧` 误用、未闭合截断仍正确提取 topic 且边界/召回保守为 false）。方案与验证清单见 `流式输出自动滚动修复方案.md`。
 
-**v104（当前版本 · 标题质量闸门 + 同主题稳定 + APK 版本号同步）**：实机会话 `s-261129-1009-25b3` 标题从「token与缓存估算」一路变成「4到8字」——模型讨论提示词本身时把契约原文（`topic 换成四到八字短语`、`boundary/recall/kind 三选一`）复述成 marker topic，`auto_title` 照单全收。修复：① `_safe_topic_title()` 拒绝契约元词/超长/引号残留的 topic，回退到用户消息；② `_stable_title()` 用实体 Jaccard 判定"同主题改写"（实测 `token与缓存估算` vs `token用量估算` J=0.286）时保持原标题不改名，真漂移（`玉米上天` vs `火箭回收` J=0.000）仍跟随——阈值 `CTX_TITLE_STABLE_TH=0.20`，锚点不冻结。③ 构建脚本把 `AndroidManifest` 的 `versionCode/versionName` 随 `src/version` 自动同步，系统设置里不再永远显示 1.0（现为 `1.0.104`）。探针 `_ctx_title_gate_probe.py` 22/22（实现前红：4 个实机坏 topic 会进标题），v97 标题生命周期/P1/P2/v95–v103 全套绿。产物 `CodexWeb-v104-title-gate.apk`，验签 SHA-256 通过，APK badging 实测 `versionCode=104 versionName=1.0.104`。
+**v106（当前版本 · 助手能力迁入纯对话 + 移除助手/轻量模式 + 自定义开放能力开关）**：基于 v104 重构。纯对话(chat)现在同时承载会话自动管理(CTX 话题/漂移/标题)与助手长期记忆(persona/human + LOG/NOTE 工作记录)；新增会话首次发送把助手画像冻结成 per-session 快照(1157 字)，后续轮次字节不变不破坏缓存，老 chat 会话无快照→保持 v104 原前缀零 churn；legacy secretary/lite 会话保留原路径字节不动。移除了助手(secretary)与轻量(lite)模式（老会话以 LEGACY_MODES 兼容读取、字节不变）。**marker 率修复**：wire-marked 保存去掉 `not is_secretary` 排除（诊断出的 marker 率退化机制根源），所有 managed 会话都回放含 marker 的原始输出。自定义(custom)模式新增三项能力开关：会话管理/助手记忆/直连API，吸收被删两模式的能力。三端(后端/前端/Lumetro)同步；回归 py_compile + node --check + Gradle 全过、前缀 dry-run system 块 850 chars 未变、红线探针全过。产物 `CodexWeb-v106-assistant-in-chat.apk`，验签通过、badging `versionCode=106 versionName=1.0.106`；配套 `Lumetro-v97-assistant-in-chat-20261201.apk`。本轮未碰探针 KEY、未跑真 API。
+
+**v104（标题质量闸门 + 同主题稳定 + APK 版本号同步）**：实机会话 `s-261129-1009-25b3` 标题从「token与缓存估算」一路变成「4到8字」——模型讨论提示词本身时把契约原文（`topic 换成四到八字短语`、`boundary/recall/kind 三选一`）复述成 marker topic，`auto_title` 照单全收。修复：① `_safe_topic_title()` 拒绝契约元词/超长/引号残留的 topic，回退到用户消息；② `_stable_title()` 用实体 Jaccard 判定"同主题改写"（实测 `token与缓存估算` vs `token用量估算` J=0.286）时保持原标题不改名，真漂移（`玉米上天` vs `火箭回收` J=0.000）仍跟随——阈值 `CTX_TITLE_STABLE_TH=0.20`，锚点不冻结。③ 构建脚本把 `AndroidManifest` 的 `versionCode/versionName` 随 `src/version` 自动同步，系统设置里不再永远显示 1.0（现为 `1.0.104`）。探针 `_ctx_title_gate_probe.py` 22/22（实现前红：4 个实机坏 topic 会进标题），v97 标题生命周期/P1/P2/v95–v103 全套绿。产物 `CodexWeb-v104-title-gate.apk`，验签 SHA-256 通过，APK badging 实测 `versionCode=104 versionName=1.0.104`。
 
 **v103（修复正文引用 ⟦CTX⟧ 被误吞导致的回答截断）**：V101 实机数据（`FILE_1795948281`，`app_version=100`，实为 v100 包，turn 无 wire 字段）第 8/9/10 轮连续在同一句截断——模型回答用户「提示词是不是有 1K」时复述了「最后一行必须输出 ⟦CTX⟧ 标记行」，`output_tokens=306/283/239` 但落盘正文仅 69/73/108 字。根因：`ctx_parse_marker` 的未闭合 opener 分支用 `rfind(CTX_OPEN)` 无条件从引用处吞到文末，并把引用后的正文误当 topic（污染 `ctx_meta`）。修复：闭合匹配优先用严格 `{...}` 形式（畸形闭合仍走宽松兜底），未闭合分支只在 opener 后紧跟 `{` 才当半截标记丢弃；正文中引用 ⟦CTX⟧ 的字面量原样保留。探针 `_ctx_inline_marker_probe.py` 6/6（含"引用+真标记共存"、"引用后无标记"、畸形降级），现有 P1/P2、v95–v102 全套回归绿。产物 `CodexWeb-v103-inline-marker.apk`，验签 SHA-256 通过。
 
