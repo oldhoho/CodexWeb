@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Environment;
 import android.os.IBinder;
 import android.os.PowerManager;
 
@@ -144,7 +145,11 @@ public class BackendService extends Service {
     }
 
     private Notification notification(String text) {
-        PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+        // v138: notification taps are the "background" entry and may go
+        // straight to the Web UI. Launcher taps still land on the console.
+        Intent open = new Intent(this, MainActivity.class);
+        open.putExtra(MainActivity.EXTRA_FROM_BACKGROUND, true);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CH)
                 .setContentTitle("Codex Web :8123")
@@ -289,13 +294,17 @@ public class BackendService extends Service {
             // read the real build number (diagnostics export showed blank).
             copyText(RuntimePayload.member(this, "VERSION"), new File(web, ".payload-version"));
             copyText(RuntimePayload.member(this, "codexweb/ui/index.html"), new File(ui, "index.html"));
-            // Offline tool jars (apktool / jadx): shipped inside the APK because
-            // the guest often cannot reach GitHub at runtime. Staged into
-            // files/codexweb/tools, which proot binds at /codexweb/tools.
+            // v136: apktool/jadx jars are no longer bundled (they were 92 MB).
+            // If the optional add-on is installed at /sdcard/CodexWeb/tools/,
+            // copy it into files/codexweb/tools, which proot binds at
+            // /codexweb/tools. Missing add-on simply leaves the tools absent;
+            // the APK tool page explains how to install it. Never fail boot
+            // because an optional add-on is missing.
             File tools = new File(web, "tools");
             tools.mkdirs();
-            copyText(RuntimePayload.member(this, "codexweb/tools/apktool.jar"), new File(tools, "apktool.jar"));
-            copyText(RuntimePayload.member(this, "codexweb/tools/jadx.jar"), new File(tools, "jadx.jar"));
+            File addonDir = new File(Environment.getExternalStorageDirectory(), "CodexWeb/tools");
+            copyOptionalAddon(new File(addonDir, "apktool.jar"), new File(tools, "apktool.jar"));
+            copyOptionalAddon(new File(addonDir, "jadx.jar"), new File(tools, "jadx.jar"));
             File rootfs = new File(files, RuntimePayload.ROOTFS_DIR);
             File home = new File(files, "home");
             File data = new File(files, "data");
@@ -339,6 +348,12 @@ public class BackendService extends Service {
             writeCreds(this, token, pin, launchKey);
             List<String> argv = new ArrayList<>();
             argv.add(new File(run, "proot").getAbsolutePath());
+            // v122 (port from Cinder/Airplane Mode Code): SELinux denies hard links inside
+            // app-private storage. proot emulates them with symlinks instead, like Termux's
+            // proot-distro. Without this, `apk add` fails when committing its database
+            // (apk uses a hard link), and git/npm hit the same wall. Safe no-op on builds
+            // where the kernel allows hard links.
+            argv.add("--link2symlink");
             argv.add("-0");
             argv.add("-r");
             argv.add(rootfs.getAbsolutePath());
@@ -395,10 +410,44 @@ public class BackendService extends Service {
         }
     }
 
-    /** Byte copy: source files may be binary or larger than any text buffer. */
+    /**
+     * Byte copy: source files may be binary or larger than any text buffer.
+     * v112 fix: size-only comparison let .payload-version stay stuck at "104"
+     * forever ("104" and "111" are both 3 bytes), so diagnostics and every
+     * same-length edit never refreshed. Compare actual bytes for small files
+     * (VERSION, codexd.py, index.html, launch.sh); keep the cheap size check
+     * for the 15M/77M tool jars, whose contents don't change between builds.
+     */
+    private static final long CONTENT_CMP_LIMIT = 4L * 1024 * 1024;
     private static void copyText(File src, File dst) throws IOException {
-        if (dst.isFile() && dst.length() == src.length()) return;
+        if (dst.isFile()) {
+            if (src.length() != dst.length()) {
+                RuntimePayload.copyFile(src, dst);
+                return;
+            }
+            if (src.length() <= CONTENT_CMP_LIMIT && sameContent(src, dst)) return;
+            if (src.length() > CONTENT_CMP_LIMIT) return;  // big jar: size is enough
+        }
         RuntimePayload.copyFile(src, dst);
+    }
+
+    /** Streamed byte-for-byte compare; stops at the first difference. */
+    private static boolean sameContent(File a, File b) throws IOException {
+        try (java.io.InputStream x = new java.io.FileInputStream(a);
+             java.io.InputStream y = new java.io.FileInputStream(b)) {
+            byte[] bx = new byte[16384], by = new byte[16384];
+            int nx, ny;
+            while ((nx = x.read(bx)) >= 0) {
+                int off = 0;
+                while (off < nx) {
+                    ny = y.read(by, off, nx - off);
+                    if (ny < 0) return false;
+                    off += ny;
+                }
+                for (int i = 0; i < nx; i++) if (bx[i] != by[i]) return false;
+            }
+            return y.read() < 0;
+        }
     }
 
     private static void copyIfMissing(File src, File dst) throws IOException {
@@ -408,6 +457,25 @@ public class BackendService extends Service {
         }
         RuntimePayload.copyFile(src, dst);
         dst.setExecutable(true, false);
+    }
+
+    /**
+     * v136: copy an OPTIONAL add-on jar if present. Missing file is not an
+     * error — the APK ships without apktool/jadx now, so boot must not fail.
+     * Size check avoids re-copying an unchanged 15M/77M jar on every start.
+     */
+    private static void copyOptionalAddon(File src, File dst) {
+        try {
+            if (!src.isFile() || src.length() == 0) {
+                log("[boot] 外挂缺失，跳过 " + src.getName());
+                return;
+            }
+            if (dst.isFile() && dst.length() == src.length()) return;
+            RuntimePayload.copyFile(src, dst);
+            log("[boot] 已加载外挂 " + src.getName() + " " + (src.length() / 1024) + " KB");
+        } catch (Exception e) {
+            log("[boot] 外挂加载失败 " + src.getName() + ": " + e.getMessage());
+        }
     }
 
     private void pump(InputStream in, String token, String pin, String launchKey) throws IOException {

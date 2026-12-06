@@ -1,5 +1,7 @@
 package rikka.shizuku;
 
+import android.content.ComponentName;
+import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -18,6 +20,7 @@ import java.util.List;
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuApplication;
 import moe.shizuku.server.IShizukuService;
+import moe.shizuku.server.IShizukuServiceConnection;
 
 import static rikka.shizuku.ShizukuApiConstants.*;
 
@@ -238,6 +241,80 @@ public final class Shizuku {
             return true;
         } catch (Throwable t) {
             lastError = "请求失败：" + t;
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // v122: Shizuku user service binding. Runs OUR ShellService class in the
+    // shell-uid process so commands get a real process group (setsid) and a
+    // kill() that reaches every child. Mirrors the official UserServiceArgs
+    // wire format; keys are the exact literals from ShizukuApiConstants.
+    // ------------------------------------------------------------------
+    public static final class UserServiceArgs {
+        final ComponentName componentName;
+        int versionCode = 1;
+        String processName = "cxshell";
+        String tag = null;
+        boolean debuggable = false;
+        boolean daemon = false;
+
+        public UserServiceArgs(ComponentName cn) { this.componentName = cn; }
+        public UserServiceArgs version(int v) { this.versionCode = v; return this; }
+        public UserServiceArgs processNameSuffix(String s) { this.processName = s; return this; }
+        public UserServiceArgs debuggable(boolean b) { this.debuggable = b; return this; }
+        public UserServiceArgs daemon(boolean b) { this.daemon = b; return this; }
+
+        Bundle forAdd() {
+            Bundle b = new Bundle();
+            b.putParcelable(USER_SERVICE_ARG_COMPONENT, componentName);
+            b.putBoolean(USER_SERVICE_ARG_DEBUGGABLE, debuggable);
+            b.putInt(USER_SERVICE_ARG_VERSION_CODE, versionCode);
+            b.putBoolean(USER_SERVICE_ARG_DAEMON, daemon);
+            b.putBoolean(USER_SERVICE_ARG_USE_32_BIT_APP_PROCESS, false);
+            b.putString(USER_SERVICE_ARG_PROCESS_NAME, processName);
+            if (tag != null) b.putString(USER_SERVICE_ARG_TAG, tag);
+            return b;
+        }
+
+        Bundle forRemove(boolean remove) {
+            Bundle b = new Bundle();
+            b.putParcelable(USER_SERVICE_ARG_COMPONENT, componentName);
+            if (tag != null) b.putString(USER_SERVICE_ARG_TAG, tag);
+            b.putBoolean(USER_SERVICE_ARG_REMOVE, remove);
+            return b;
+        }
+    }
+
+    /** Bind a user service; onServiceConnected receives the service IBinder. */
+    public static boolean bindUserService(UserServiceArgs args, final ServiceConnection conn) {
+        if (!pingBinder()) { lastError = "无法绑定用户服务：Shizuku 未连接"; return false; }
+        try {
+            IShizukuServiceConnection bridge = new IShizukuServiceConnection.Stub() {
+                @Override public void connected(IBinder service) {
+                    if (conn != null) conn.onServiceConnected(args.componentName, service);
+                }
+                @Override public void died() {
+                    if (conn != null) conn.onServiceDisconnected(args.componentName);
+                }
+            };
+            service.addUserService(bridge, args.forAdd());
+            lastError = "";
+            return true;
+        } catch (Throwable t) {
+            lastError = "bindUserService: " + t;
+            return false;
+        }
+    }
+
+    /** Unbind a user service. remove=true kills the remote process (its destroy() runs). */
+    public static boolean unbindUserService(UserServiceArgs args, boolean remove) {
+        if (!pingBinder()) return false;
+        try {
+            service.removeUserService(null, args.forRemove(remove));
+            return true;
+        } catch (Throwable t) {
+            lastError = "unbindUserService: " + t;
             return false;
         }
     }

@@ -52,7 +52,7 @@ final class RuntimePayload {
     // Bump when payload assets change: it invalidates files/payload and the
     // extracted rootfs stamp so old copies are never reused.
     // Keep in sync with src/version (the build copies that file into the APK).
-    static final String VERSION = "107";
+    static final String VERSION = "140";
     static String flat(String name) {
         return name.replace('/', '_');
     }
@@ -61,7 +61,11 @@ final class RuntimePayload {
             "VERSION", "rootfs.tar.gz", "bin/proot", "bin/loader", "bin/loader-m32",
             "bin/proot-loader", "codexweb/codexd.py", "codexweb/launch.sh",
             "codexweb/ui/index.html",
-            "codexweb/tools/apktool.jar", "codexweb/tools/jadx.jar",
+            // v136: apktool.jar / jadx.jar are no longer bundled (92 MB). They
+            // live in the optional external add-on at
+            // /sdcard/CodexWeb/tools/ and are copied in by BackendService when
+            // present. Keeping them out of LAYOUT avoids an asset-not-found
+            // failure during staging.
     };
 
     /** Files copied straight out of assets/payload/ (flat, no nesting). */

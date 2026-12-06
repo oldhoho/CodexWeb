@@ -83,6 +83,12 @@ PIN_FILE = os.path.join(ROOT, "pin")
 SECRET_FILE = os.path.join(ROOT, ".session_secret")
 CAPS_FILE = os.path.join(ROOT, "caps.json")     # global "full capabilities" toggles
 SKILLS_FILE = os.path.join(ROOT, "skills.json")  # user-authored phone skill modules
+# v124: remote box bridge (phone AI -> box root over ZeroTier). Separate file
+# so it never touches config.json's rev lock, and secrets never hit the log.
+BOX_FILE = os.path.join(ROOT, "box_bridge.json")
+BOX_LOCK = threading.Lock()
+BOX_TIMEOUT = 75                    # box RootShell watchdog is 60s; add margin
+BOX_MAX_OUT = 65536
 # Global shared config (favorites, UI state shared with native/other tabs).
 # Every write must carry base_rev: a stale client is rejected with 409 instead
 # of silently clobbering newer data -- the same optimistic-lock pattern used
@@ -287,6 +293,21 @@ DEVICE_ACTIONS = (
     "tap", "swipe", "text", "key", "openapp", "appsearch", "openurl", "dial",
     "wifi", "bluetooth", "airplane", "brightness", "timeout", "screenshot",
 )
+# v118: raw host shell, deliberately kept OUT of DEVICE_ACTIONS. Skill-module
+# validation (normalize_step) and the planner whitelist use DEVICE_ACTIONS;
+# adding `shell` there would let AI-drafted modules execute arbitrary shell and
+# defeat the whole curated-action model. `shell` is reachable only through the
+# explicit `cxdevice shell <cmd>` CLI, used by the full-mode AI agent.
+DEVICE_RAW_SHELL = "shell"
+# v126: an explicit, device-pinned shell. `shell` always targets the PHONE
+# (matches AGENTS.md verbatim); `box` always targets the rooted TV box. The
+# target is now part of the command name, so the AI never has to remember a
+# hidden bridge switch -- the two contradictory instructions are gone.
+DEVICE_BOX_SHELL = "box"
+RAW_SHELL_MAX_CHARS = 4000
+RAW_SHELL_TIMEOUT_MS = 45000
+# Actions the `cxdevice` CLI exposes: curated ones + both explicit raw shells.
+DEVICE_CLI_ACTIONS = DEVICE_ACTIONS + (DEVICE_RAW_SHELL, DEVICE_BOX_SHELL)
 # `appsearch` is the curated alternative to raw `am start`: the AI may only
 # name a known app alias (or a package) plus a keyword; the native bridge maps
 # that to a fixed deep link / ACTION_SEARCH intent. No arbitrary shell reaches
@@ -304,6 +325,15 @@ DEVICE_TTL = 60                         # seconds: drop stale tasks/results
 # makes "stop" actually reach the phone-control chain, not just the codex
 # process.
 DEVICE_GEN = 0
+# Skill-test stop signal: a live /api/skills/test runs synchronously in the
+# HTTP worker, so it needs its own cancel flag (the Runner job stop is for
+# chat-mode runs). Stopping also cancels any queued device action it submitted.
+TEST_STOP = threading.Event()
+# A stop request belongs to the run that was active WHEN it was issued. Without
+# an epoch, a late/stale stop can cancel a different, newer test and show the
+# misleading "测试已停止" on step 1 of a run that was never stopped.
+TEST_STOP_EPOCH = 0
+TEST_STOP_LOCK = threading.Lock()
 DEVICE_ARG_RE = {
     "tap": r"^\d{1,5}\s+\d{1,5}$",
     "swipe": r"^\d{1,5}(?:\s+\d{1,5}){3,4}$",
@@ -331,23 +361,299 @@ DEVICE_ARG_RE = {
 
 def device_validate(action, arg):
     """Return (ok, normalized_arg). Mirror of PhoneControlBridge.build()."""
+    arg = (arg or "").strip()
+    if action == DEVICE_RAW_SHELL:
+        # Raw shell is a deliberate escape hatch for the full-mode agent, not a
+        # skill-module action. Only a length cap here: Newlines/quotes/pipes are
+        # the whole point. Hardening is native-side (timeout, shell uid, audit).
+        if not arg or len(arg) > RAW_SHELL_MAX_CHARS:
+            return False, ""
+        return True, arg
     if action not in DEVICE_ACTIONS:
         return False, ""
-    arg = (arg or "").strip()
     pat = DEVICE_ARG_RE.get(action)
     if pat is None or not re.fullmatch(pat, arg):
         return False, ""
     return True, arg
 
 
+# -- v124 remote box bridge ---------------------------------------------------
+def box_config():
+    """Read bridge config: {enabled, url, key}. Fail-closed: disabled by default."""
+    try:
+        with open(BOX_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return {"enabled": bool(d.get("enabled")),
+                    "url": str(d.get("url") or "").strip(),
+                    "key": str(d.get("key") or "").strip()}
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"enabled": False, "url": "", "key": ""}
+
+
+def box_target_ok():
+    """True only when a usable bridge is configured. Checked on every submit so
+    toggling the bridge off in the UI takes effect immediately, no restart."""
+    c = box_config()
+    u = urllib.parse.urlsplit(c["url"])
+    return (c["enabled"] and len(c["key"]) >= 8
+            and u.scheme == "http" and bool(u.hostname))
+
+
+def box_exec(tid, cmd, deadline, gen):
+    """Background worker: POST the shell command to the box bridge, then write
+    the result back through device_finish. Uses the SAME deadline/generation as
+    the local queue so the UI stop button cancels an in-flight box command."""
+    cfg = box_config()
+    url = cfg["url"].rstrip("/") + "/bridge/exec"
+    result = {"ok": False, "out": "", "err": "", "exit": None,
+              "engine": "box-su", "error": "", "ts": time.time()}
+    try:
+        payload = json.dumps({"cmd": cmd}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=payload, method="POST",
+            headers={"Content-Type": "application/json", "X-Box-Key": cfg["key"]})
+        with urllib.request.urlopen(req, timeout=BOX_TIMEOUT) as resp:
+            body = resp.read(BOX_MAX_OUT + 4096)
+        data = json.loads(body.decode("utf-8", "replace"))
+        result["ok"] = bool(data.get("ok"))
+        result["out"] = str(data.get("out") or "")[:BOX_MAX_OUT]
+        result["err"] = str(data.get("err") or "")[:BOX_MAX_OUT]
+        result["exit"] = data.get("exit")
+        result["truncated"] = bool(data.get("truncated"))
+        result["denied"] = bool(data.get("denied"))
+        if data.get("denied"):
+            result["error"] = "盒子端已拦截高危命令"
+        elif not result["ok"] and not result["err"]:
+            result["error"] = "盒子端执行失败"
+        log("box bridge exec ok=%s cmd=%s" % (result["ok"], cmd[:200]))
+    except Exception as ex:
+        result["error"] = "盒子桥接失败：%s" % safe_err(ex)
+        log("box bridge error: %s" % result["error"])
+    # A stop during the call bumped GEN -> refuse a stale result and let the
+    # CLI get the "cancelled" record written by device_cancel_all instead.
+    # v128: write the result directly for this box task instead of going
+    # through device_finish's generic queue lookup. The task IS still in the
+    # queue (device_poll skips it), so we remove it here by id -- the native
+    # DevicePump can never touch it, so no fake "不支持的操作：box" race.
+    with DEVICE_LOCK:
+        if gen != DEVICE_GEN:
+            return
+        task = next((t for t in DEVICE_Q if t["id"] == tid), None)
+        if task is None:
+            return  # cancelled/expired: do not revive a stale result
+        r = {"ok": bool(result.get("ok")),
+             "out": str(result.get("out") or "")[:BOX_MAX_OUT],
+             "err": str(result.get("err") or "")[:BOX_MAX_OUT],
+             "error": str(result.get("error") or "")[:2000],
+             "cmd": "", "exit": result.get("exit"),
+             "truncated": bool(result.get("truncated")),
+             "denied": bool(result.get("denied")),
+             "engine": "box-su", "ts": time.time()}
+        DEVICE_RESULTS[str(tid)] = r
+        DEVICE_Q.remove(task)
+
+
+def safe_err(ex):
+    s = str(ex)
+    return scrub(s)[:300]
+
+
+# -- v140 multi-address box bridge -------------------------------------------
+# Problem: a single hard-coded box URL breaks when the phone changes WiFi.
+# Fix WITHOUT touching box_config/box_target_ok/box_exec/box_chat_call (their
+# bytes are frozen for the cache red line): keep the working address in the
+# config's `url` field, but remember ALL candidates in `urls`. A resolve step
+# pings candidates and writes the reachable one back into `url`, so every
+# existing (frozen) caller automatically targets the live box.
+BOX_PROBE_TIMEOUT = 3          # short: probing several candidates must feel snappy
+BOX_CANDIDATE_MAX = 8
+
+
+def box_candidates():
+    """Return the ordered list of candidate base URLs from the config file.
+
+    Reads the raw JSON (not box_config) so the frozen three-field reader stays
+    byte-identical. Falls back to the single `url` when `urls` is absent --
+    fully backward compatible with v124-v139 configs.
+    """
+    try:
+        with open(BOX_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(d, dict):
+        return []
+    out = []
+    raw = d.get("urls")
+    if isinstance(raw, list):
+        for item in raw:
+            s = str(item or "").strip().rstrip("/")
+            # Accept http:// only, same cleartext policy as box_target_ok.
+            u = urllib.parse.urlsplit(s)
+            if s and s not in out and u.scheme == "http" and u.hostname:
+                out.append(s)
+            if len(out) >= BOX_CANDIDATE_MAX:
+                break
+    if not out:
+        s = str(d.get("url") or "").strip().rstrip("/")
+        u = urllib.parse.urlsplit(s)
+        if s and u.scheme == "http" and u.hostname:
+            out.append(s)
+    return out
+
+
+def _box_probe(base, key, timeout=BOX_PROBE_TIMEOUT):
+    """GET /bridge/ping on ONE candidate. Return parsed dict or None."""
+    try:
+        req = urllib.request.Request(
+            base.rstrip("/") + "/bridge/ping", method="GET",
+            headers={"X-Box-Key": key})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read(8192).decode("utf-8", "replace"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def box_resolve():
+    """Probe candidates and pin the reachable one back into `url`.
+
+    Returns a ping dict (always) plus `url` (the working base) and `tried`.
+    Fail-closed: never guess an address, never mutate when nothing answers.
+    This is the ONLY writer of the active address; frozen readers need no
+    changes and therefore keep their exact bytes.
+    """
+    if not box_target_ok():
+        return {"ok": False, "error": "盒子桥接未启用或配置不完整"}
+    cfg = box_config()
+    key = cfg["key"]
+    cands = box_candidates()
+    current = cfg["url"].rstrip("/")
+    tried = []
+
+    def attempt(base):
+        data = _box_probe(base, key)
+        tried.append({"url": base, "ok": bool(data and data.get("ok"))})
+        if data and data.get("ok"):
+            return data
+        return None
+
+    # Try the pinned address first (fast path), then the rest.
+    ordered = ([current] if current in cands else []) + [c for c in cands if c != current]
+    hit = None
+    base_used = ""
+    for base in ordered:
+        data = attempt(base)
+        if data:
+            hit, base_used = data, base
+            break
+    if hit is None:
+        out = {"ok": False, "error": "所有候选地址均不可达（%d 个）" % len(cands),
+               "tried": tried, "candidates": cands}
+        return out
+
+    # Persist the working address so frozen callers follow automatically.
+    if base_used != current:
+        try:
+            with open(BOX_FILE, encoding="utf-8") as f:
+                d = json.load(f)
+            if not isinstance(d, dict):
+                d = {}
+            d["url"] = base_used
+            d.setdefault("urls", cands)
+            with BOX_LOCK:
+                write_private(BOX_FILE, json.dumps(d, ensure_ascii=False))
+        except Exception as ex:
+            log("box_resolve persist failed: %s" % safe_err(ex))
+    out = dict(hit)
+    out["ok"] = True
+    out["url"] = base_used
+    out["tried"] = tried
+    out["candidates"] = cands
+    return out
+
+
+# -- v130 remote device session: chat bridge proxy ---------------------------
+# These functions are pure transport to the box's chat bridge. They are NOT
+# part of the Codex-CLI path: no prompt bytes, no DEVICE_Q, no covered/cached
+# derivation, no AGENTS_MD. The AI lives on the box; the phone just relays text
+# and displays events. All cache-red-line functions stay byte-identical.
+BOX_CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
+
+
+def box_chat_call(action, payload=None, timeout=None):
+    """POST/GET a /bridge/chat/<action> to the box. Fail-closed if bridge off."""
+    if not box_target_ok():
+        raise Bad("盒子桥接未启用：请在「远程设备会话 → 设置」开启开关并测试连接")
+    c = box_config()
+    method = "GET" if action == "list" else "POST"
+    data = b"" if method == "GET" else json.dumps(payload or {}).encode("utf-8")
+    req = urllib.request.Request(
+        c["url"].rstrip("/") + "/bridge/chat/" + action,
+        data=data, method=method,
+        headers={"Content-Type": "application/json", "X-Box-Key": c["key"]})
+    want = timeout or (BOX_TIMEOUT if action == "send" else 12)
+    try:
+        with urllib.request.urlopen(req, timeout=want) as resp:
+            raw = resp.read(8 * 1024 * 1024)
+        out = json.loads(raw.decode("utf-8", "replace"))
+    except Exception as ex:
+        out = {"ok": False, "error": "盒子桥接失败：" + safe_err(ex)}
+    if isinstance(out, dict):
+        evs = out.get("events")
+        if isinstance(evs, list):
+            for e in evs:
+                if isinstance(e, dict):
+                    t = e.get("text")
+                    if isinstance(t, str) and len(t) > BOX_MAX_OUT:
+                        e["text"] = t[:BOX_MAX_OUT]
+    return out
+
+
+def box_chat_id(raw):
+    sid = str(raw or "")
+    if not BOX_CHAT_ID_RE.match(sid):
+        raise Bad("远程会话 ID 不合法（仅字母数字 _ -，≤48 字符）")
+    return sid
+
+
 def device_submit(action, arg):
     """Queue a whitelisted device action; return its task id."""
     global DEVICE_GEN
+    # v126: `box` is validated here (NOT in device_validate, whose bytes stay
+    # frozen for the cache red line) and is ALWAYS routed to the rooted box.
+    # `shell` falls through to device_validate and is ALWAYS routed to the
+    # phone. Both targets are now pinned by the command name itself.
+    if action == DEVICE_BOX_SHELL:
+        arg = (arg or "").strip()
+        if not arg or len(arg) > RAW_SHELL_MAX_CHARS:
+            raise Bad("盒子命令参数不合法（≤%d 字符）" % RAW_SHELL_MAX_CHARS)
+        if not box_target_ok():
+            raise Bad("盒子桥接未启用：请到「手机控制 → 远程电视盒子」开启开关并测试连接")
+        log("DEVICE BOX SHELL: " + arg[:600])
+        tid = secrets.token_hex(8)
+        now = time.time()
+        with DEVICE_LOCK:
+            DEVICE_Q.append({"id": tid, "action": action, "arg": arg,
+                             "deadline": now + BOX_TIMEOUT, "ts": now,
+                             "gen": DEVICE_GEN, "v128_box": True})
+            gen = DEVICE_GEN
+        t = threading.Thread(target=box_exec, args=(tid, arg, now + BOX_TIMEOUT, gen),
+                             name="box-exec-%s" % tid[:8])
+        t.daemon = True
+        t.start()
+        return tid
     ok, arg = device_validate(action, arg)
     if not ok:
         raise Bad("不支持的设备操作或参数不合法：%s %s" % (action, arg))
+    if action == DEVICE_RAW_SHELL:
+        log("DEVICE RAW SHELL: " + arg[:600])
     tid = secrets.token_hex(8)
     now = time.time()
+    # v126: `shell` is now pinned to the PHONE. No bridge re-routing here.
+    # Device selection lives in the command name (shell = phone, box = box).
     with DEVICE_LOCK:
         # prune stale
         while DEVICE_Q and DEVICE_Q[0]["deadline"] < now:
@@ -378,9 +684,15 @@ def device_poll():
         while DEVICE_Q and (DEVICE_Q[0]["deadline"] < now
                             or DEVICE_Q[0].get("gen", 0) != DEVICE_GEN):
             DEVICE_Q.popleft()
-        if not DEVICE_Q:
+        # v128: box tasks are executed in-process by box_exec over ZeroTier,
+        # NOT by the native DevicePump (which only knows phone actions and
+        # would write back a fake "不支持的操作：box" that races the real
+        # result -- see 2026-12-03 diag). Skip them so the native layer never
+        # sees an action it cannot execute. They still stay in DEVICE_Q so
+        # device_finish/accept and the stop-gen cancellation keep working.
+        t = next((x for x in DEVICE_Q if not x.get("v128_box")), None)
+        if t is None:
             return None
-        t = DEVICE_Q[0]
         return {"id": t["id"], "action": t["action"], "arg": t["arg"]}
 
 
@@ -429,6 +741,12 @@ def device_finish(tid, result):
             "error": str(result.get("error") or "")[:2000],
             "cmd": str(result.get("cmd") or "")[:2000],
             "exit": result.get("exit"),
+            # v121: native 64KB cap flag -- let the AI know the output was cut
+            # so it never mistakes a truncated app list for a complete one.
+            "truncated": bool(result.get("truncated")),
+            # v123: which native execution path ran (userservice/legacy) -- lets
+            # the AI and diagnostics exports confirm the UserService bind.
+            "engine": str(result.get("engine") or ""),
             "ts": time.time(),
         }
         DEVICE_Q.remove(in_queue)
@@ -454,7 +772,7 @@ def write_device_cli():
             "#!/usr/bin/env python3\n"
             "# CodexWeb device bridge client. Calls only WHITELISTED actions.\n"
             "import os,sys,json,time,urllib.request\n"
-            "ACTS=(" + repr(DEVICE_ACTIONS) + ")\n"
+            "ACTS=(" + repr(DEVICE_CLI_ACTIONS) + ")\n"
             "def req(path,obj):\n"
             "  key=os.environ.get('CX_LAUNCH_KEY','')\n"
             "  data=json.dumps(obj).encode()\n"
@@ -467,6 +785,8 @@ def write_device_cli():
             "    print('用法: cxdevice <动作> [参数]')\n"
             "    print('动作: '+', '.join(ACTS))\n"
             "    print('例: cxdevice openapp com.tencent.mm  |  cxdevice tap 540 1200')\n"
+            "    print('手机shell(固定打手机): cxdevice shell pm list packages -3')\n"
+            "    print('盒子root shell(固定打电视盒子): cxdevice box getprop ro.product.model')\n"
             "    return 0\n"
             "  a=sys.argv[1]; arg=' '.join(sys.argv[2:])\n"
             "  if a not in ACTS:\n"
@@ -477,7 +797,7 @@ def write_device_cli():
             "    print('提交失败: '+str(e)); return 3\n"
             "  tid=s.get('id')\n"
             "  if not tid: print('提交失败: '+str(s)); return 3\n"
-            "  end=time.time()+30\n"
+            "  end=time.time()+(55 if a in ('shell','box') else 30)\n"
             "  while time.time()<end:\n"
             "    try:\n"
             "      r=req('/api/device/result',{'id':tid})\n"
@@ -488,6 +808,11 @@ def write_device_cli():
             "      if z.get('cancelled'):\n"
             "        print('设备操作已取消: '+(z.get('error') or '运行已停止'),file=sys.stderr)\n"
             "        return 5\n"
+            "      # v123: engine + truncation banners go FIRST on stdout. The\n"
+            "      # codex CLI truncates aggregated_output at 6500 chars from the\n"
+            "      # end, so a trailing stderr banner was always lost.\n"
+            "      if z.get('engine'): print('[engine] '+z['engine'])\n"
+            "      if z.get('truncated'): print('[输出已截断] 结果超过 64KB 上限被截断，请用更精确的命令缩小范围（如加 grep/head/管道过滤），不要把当前结果当作完整列表。')\n"
             "      if z.get('out'): print(z['out'])\n"
             "      if z.get('err'): print('[stderr] '+z['err'],file=sys.stderr)\n"
             "      if z.get('ok'): return 0\n"
@@ -512,14 +837,20 @@ AGENTS_MD = """# CodexWeb 工作区
 ## 运行环境边界（务必先读）
 你运行在 Android 设备上的 proot 沙箱中。这里是一个精简 Alpine Linux，`-0` 只是**伪 root**：
 - 你**没有**设备真实 root 权限；
-- 这里的 `am` / `pm` / `input` / `monkey` / `adb` / `screencap` 等命令**不存在或无法控制宿主的 Android 系统**；
-- 因此**不要**用 `which adb`、`pm list packages`、`am start`、遍历 `/system` 等方式去尝试控制手机或查找应用——这些都是徒劳的探测，会浪费时间且不会成功。
+- 沙箱里直接敲 `am` / `pm` / `input` / `monkey` / `adb` / `screencap` 等命令**不存在、也控制不了宿主 Android**——这些是徒劳探测，别做。
 
-## 手机控制（重要：不由本会话直接执行）
-本 Codex 会话**不能也不应该直接控制手机**：不要调用 `cxdevice`，不要尝试 adb/input/am 探测，也不要要求截图做视觉判断。本机手机操作已改为「用户自制技能模块」模式：
-- 用户先到 App 的「模块 DIY」页，用自然语言把常用的单步/多步操作做成技能模块（如"打开B站搜歌"），每个模块由白名单动作拼成。
-- 用户在对话里切换到「手机控制」模式下达指令；该模式由专用编排器从已启用模块中挑选并填参，再按白名单确定性执行。
-- 因此在普通模式遇到"打开微信 / 搜歌"这类手机操作请求，只需告诉用户：请切换到「手机控制」模式，或先在「模块 DIY」页建好对应技能模块。不要自己动手、不要空谈探测。
+## 宿主 shell（v118 起可用）
+要读取手机真实状态（已安装应用列表、系统设置、进程、文件、包名等），用 **`cxdevice shell <命令>`**：它经 Shizuku 在**宿主**以 shell 权限执行，输出直接回显。
+- 例：`cxdevice shell pm list packages -3`（列出第三方应用）、`cxdevice shell dumpsys activity activities | head`（看当前界面）、`cxdevice shell settings get global airplane_mode_on`。
+- 权限是 **shell 用户，不是 root**：读得到大多系统状态，但写不了 `/system`、读不了别应用私有数据；需要 root 的操作做不到，别反复试。
+- 限制：单条命令 ≤ 4000 字符、45 秒超时、输出上限 64KB；命令会被审计记录。别跑交互式/常驻命令（如 `top`、`logcat -f`），用 `&&` / 管道组合一次性命令。
+- 超时报"原生层未在 55 秒内执行"即命令卡住被终止，把命令拆小重试。
+
+## 手机交互操作
+`cxdevice shell` 也能跑 `input tap` / `am start` 做点击、启动等交互，但**优先用「手机控制」模式**：那里是用户审核过的技能模块 + 白名单 + 可一键停止，行为可预期、可审计。raw shell 适合**只读查询和排查**，做连续交互点击时若用 shell，务必先说清每条命令在做什么。
+
+## 手机控制模式（另有一条编排链路）
+用户可在「模块 DIY」页把常用操作做成技能模块，在「手机控制」模式由专用编排器挑选填参、确定性执行。这与本会话的 `cxdevice shell` 是两条独立链路：本会话要查状态/排障直接用 shell，要执行用户预设的交互流程则建议用户切到手机控制模式。
 
 ## 联网检索（重要：本机国内网络无法直连外网）
 本机运行在中国移动网络下，**无法直接访问境外网站/搜索 RSS**（google/bing/duckduckgo/wikipedia 等外网抓取都会失败或超时），内置的联网抓取工具因此不可用。
@@ -560,20 +891,65 @@ SKILL_ID_RE = re.compile(r"^sk-[0-9a-z]{8}$")
 MAX_SKILLS = 100
 MAX_SKILL_STEPS = 30
 MAX_SKILL_ARG = 2000
+# v114: the MODULE is the only persisted unit. A saved skill is a small
+# atomic script made solely of whitelisted device actions -- no embedded waits,
+# no references to other modules. A whole "flow" (e.g. open B站 -> tap search
+# -> type keyword -> wait for results -> tap first hit) is assembled ON THE FLY
+# in the phone-control conversation: the planner picks modules and inserts
+# `wait` steps between them. Waits are executed by the ORCHESTRATOR (backend),
+# never sent to the device bridge: interruptible and testable without native.
+# Legacy `kind=flow` / `type=wait|module` records are still READ (flagged as
+# legacy, never offered to the planner) so an old skills.json never loses data.
+SKILL_KINDS = ("module",)
+LEGACY_SKILL_KINDS = ("module", "flow")
+SKILL_STEP_TYPES = ("action",)
+LEGACY_STEP_TYPES = ("action", "wait", "module")
+MAX_SKILL_DEPTH = 5           # kept for legacy reading / old test helpers
+MAX_WAIT_MS = 15000
+MIN_WAIT_MS = 50
+REF_PARAM_KEY_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,31}$")
+# v115: coordinate-bound modules are NOT generic. `scope` names the flow a
+# module belongs to (a module with scope S establishes S once executed);
+# `requires` lists scopes that must already be established before it can run.
+# This is how "点第一条结果" stays tied to the B站-search flow instead of
+# being picked for an unrelated task.
+SCOPE_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\u4e00-\u9fff]{0,39}$")
+COORD_ACTIONS = ("tap", "swipe")
 
 
 def skill_params(steps):
-    """Ordered unique parameter names referenced as {name} in step args."""
+    """Ordered unique {name} params across action args AND module-ref param maps.
+
+    A flow forwards values into a referenced module via step.params, e.g.
+    {"关键词":"{关键词}"} — the right-hand side is a parent placeholder and must
+    be exposed as a parameter of the flow, just like an action arg would be.
+    """
     out = []
-    for st in steps or []:
-        for m in SKILL_PARAM_RE.findall(str(st.get("arg") or "")):
+    def take(text):
+        for m in SKILL_PARAM_RE.findall(str(text or "")):
             if m not in out:
                 out.append(m)
+    for st in steps or []:
+        typ = str(st.get("type") or "action")
+        if typ == "wait":
+            continue
+        if typ == "module":
+            pmap = st.get("params")
+            if isinstance(pmap, dict):
+                for v in pmap.values():
+                    take(v)
+            continue
+        take(st.get("arg"))
     return out
 
 
-def normalize_skill(raw):
-    """Validate + sanitise a skill module. Raises Bad on unsafe input."""
+def normalize_skill(raw, legacy=False):
+    """Validate + sanitise one ATOMIC module. Raises Bad on unsafe input.
+
+    `legacy=True` is read-only compatibility for old skills.json records that
+    stored whole flows with waits/module refs. They are kept (never offered to
+    the planner) so upgrading never silently deletes user data.
+    """
     if not isinstance(raw, dict):
         raise Bad("技能模块格式不对")
     sid = str(raw.get("id") or "").strip()
@@ -583,39 +959,112 @@ def normalize_skill(raw):
     desc = str(raw.get("desc") or "").strip()[:600]
     if not name:
         raise Bad("技能模块缺少名称")
+    kind = str(raw.get("kind") or "module").strip()
+    allowed = LEGACY_SKILL_KINDS if legacy else SKILL_KINDS
+    if kind not in allowed:
+        raise Bad("技能类型不对，应为 module")
+    if kind == "flow" and not legacy:
+        raise Bad("流程不再单独保存：请拆成基础模块，等待由手机控制现场组装")
     steps_in = raw.get("steps")
     if not isinstance(steps_in, list) or not steps_in:
         raise Bad("技能模块至少要有一个步骤")
     if len(steps_in) > MAX_SKILL_STEPS:
         raise Bad("单个模块最多 %d 个步骤" % MAX_SKILL_STEPS)
-    steps = []
-    for st in steps_in:
-        if not isinstance(st, dict):
-            raise Bad("步骤格式不对")
-        action = str(st.get("action") or "").strip()
-        if action not in DEVICE_ACTIONS:
-            raise Bad("不支持的动作：" + action)
-        arg = str(st.get("arg") or "").strip()
-        if len(arg) > MAX_SKILL_ARG or "\n" in arg or "\r" in arg:
-            raise Bad("步骤参数过长或含换行")
-        leftovers = SKILL_PARAM_RE.sub("", arg)
-        if "{" in leftovers or "}" in leftovers:
-            raise Bad("参数占位符写法不对，应为 {参数名}")
-        steps.append({"action": action, "arg": arg,
-                      "label": str(st.get("label") or "").strip()[:80]})
+    steps = [normalize_step(st, legacy=legacy) for st in steps_in]
     params = skill_params(steps)  # always derived from placeholders, never trusted from client
-    return {"id": sid, "name": name, "desc": desc, "steps": steps,
-            "params": params, "builtin": bool(raw.get("builtin")),
-            "enabled": raw.get("enabled") is not False,
+    scope = str(raw.get("scope") or "").strip()[:40]
+    if scope and not SCOPE_RE.match(scope):
+        raise Bad("所属流程名不合法：只含字母、数字、下划线、短横线或中文")
+    reqs = raw.get("requires") if isinstance(raw.get("requires"), list) else []
+    requires = []
+    for r in reqs[:8]:
+        key = str(r).strip()[:40]
+        if key == scope and key:
+            raise Bad("模块不能依赖自己所属的流程：" + key)
+        if key and SCOPE_RE.match(key) and key not in requires:
+            requires.append(key)
+    if not legacy and any((st.get("action") in COORD_ACTIONS) for st in steps) and not scope:
+        raise Bad("坐标点击/滑动模块必须指定「所属流程」，否则只能在该流程里使用")
+    return {"id": sid, "name": name, "desc": desc, "kind": kind, "steps": steps,
+            "params": params, "scope": scope, "requires": requires,
+            "builtin": bool(raw.get("builtin")),
+            "enabled": raw.get("enabled") is not False and kind != "flow",
+            "legacy": kind == "flow",
             "ts": int(raw.get("ts") or time.time())}
 
 
+def normalize_step(st, legacy=False):
+    """Sanitise one step. Legacy {action,arg,label} (no type) == action.
+
+    Newly saved modules may only contain action steps. waits/module refs are
+    accepted only when reading old records; the planner never selects those.
+    """
+    if not isinstance(st, dict):
+        raise Bad("步骤格式不对")
+    typ = str(st.get("type") or "action").strip()
+    if typ not in LEGACY_STEP_TYPES:
+        raise Bad("不支持的步骤类型：" + typ)
+    if typ in ("wait", "module") and not legacy:
+        raise Bad("基础模块里只支持动作步骤；等待请在手机控制时由 AI 现场插入")
+    label = str(st.get("label") or "").strip()[:80]
+    if typ == "wait":
+        ms = st.get("ms")
+        try:
+            ms = int(ms)
+        except (TypeError, ValueError):
+            raise Bad("等待时长必须是毫秒数字")
+        if not (MIN_WAIT_MS <= ms <= MAX_WAIT_MS):
+            raise Bad("等待时长需在 %d–%d 毫秒之间" % (MIN_WAIT_MS, MAX_WAIT_MS))
+        return {"type": "wait", "ms": ms, "label": label}
+    if typ == "module":
+        ref = str(st.get("ref") or "").strip()
+        if not SKILL_ID_RE.match(ref):
+            raise Bad("引用的模块 id 不合法")
+        pmap = st.get("params")
+        if pmap is None:
+            pmap = {}
+        if not isinstance(pmap, dict) or len(pmap) > 32:
+            raise Bad("模块参数格式不对")
+        clean = {}
+        for k, v in pmap.items():
+            key = str(k).strip()
+            if not REF_PARAM_KEY_RE.match(key):
+                raise Bad("参数名不合法：" + key[:20])
+            val = str(v).strip()
+            if len(val) > MAX_SKILL_ARG or "\n" in val or "\r" in val:
+                raise Bad("参数值过长或含换行：" + key[:20])
+            leftovers = SKILL_PARAM_RE.sub("", val)
+            if "{" in leftovers or "}" in leftovers:
+                raise Bad("参数占位符写法不对，应为 {参数名}")
+            clean[key] = val
+        return {"type": "module", "ref": ref, "params": clean, "label": label}
+    action = str(st.get("action") or "").strip()
+    if action not in DEVICE_ACTIONS:
+        raise Bad("不支持的动作：" + action)
+    arg = str(st.get("arg") or "").strip()
+    if len(arg) > MAX_SKILL_ARG or "\n" in arg or "\r" in arg:
+        raise Bad("步骤参数过长或含换行")
+    leftovers = SKILL_PARAM_RE.sub("", arg)
+    if "{" in leftovers or "}" in leftovers:
+        raise Bad("参数占位符写法不对，应为 {参数名}")
+    return {"type": "action", "action": action, "arg": arg, "label": label}
+
+
 def read_skills():
+    """Read all saved skills. Old flow records survive as disabled legacy rows."""
     try:
         with open(SKILLS_FILE, encoding="utf-8") as f:
             d = json.load(f)
         if isinstance(d, dict) and isinstance(d.get("skills"), list):
-            return [s for s in d["skills"] if isinstance(s, dict)][:MAX_SKILLS]
+            out = []
+            for raw in d["skills"][:MAX_SKILLS]:
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    out.append(normalize_skill(raw, legacy=True))
+                except Bad:
+                    continue
+            return out
     except (OSError, ValueError):
         pass
     return []
@@ -626,7 +1075,9 @@ def write_skills(skills):
     seen = set()
     for raw in skills[:MAX_SKILLS]:
         try:
-            s = normalize_skill(raw)
+            # legacy=True lets pre-v114 flow rows survive a toggle/delete of
+            # another module; they are always written back disabled.
+            s = normalize_skill(raw, legacy=True)
         except Bad:
             continue
         if s["id"] in seen:
@@ -634,39 +1085,506 @@ def write_skills(skills):
         seen.add(s["id"])
         cur.append(s)
     write_private(SKILLS_FILE, json.dumps({"skills": cur}, ensure_ascii=False, indent=2))
-    log("skills saved: %d module(s)" % len(cur))
+    log("skills saved: %d module(s)" % len([s for s in cur if s.get("kind") == "module"]))
     return cur
 
 
-def fill_skill_steps(skill, params):
-    """Substitute {param} placeholders, then strictly validate each step."""
+def usable_modules(skills=None):
+    """Only atomic, enabled modules may be shown to the phone-control planner."""
+    return [s for s in (skills if skills is not None else read_skills())
+            if s.get("kind") == "module" and s.get("enabled") is not False
+            and not s.get("legacy")]
+
+
+def fill_skill_steps(skill, params, by_id=None, _depth=0, _stack=None):
+    """Expand a module/flow into concrete ATOMIC steps in execution order.
+
+    Atomic steps are either {"action","arg","label"} (sent to the device bridge)
+    or {"wait","ms","label"} (handled by the orchestrator, never crosses the
+    bridge). Module-ref steps are resolved from by_id recursively with param
+    forwarding; cycles and excessive depth are rejected. This single function
+    is used by BOTH live execution and the dry-run test endpoint, so a tested
+    plan is byte-identical to the one that actually runs.
+    """
     params = params if isinstance(params, dict) else {}
+    by_id = by_id if isinstance(by_id, dict) else {}
+    stack = _stack or []
+    sid = skill.get("id") or "?"
+    if sid in stack:
+        raise Bad("模块引用成环：" + " → ".join(stack + [sid]))
+    if _depth > MAX_SKILL_DEPTH:
+        raise Bad("模块嵌套超过 %d 层" % MAX_SKILL_DEPTH)
+
+    def sub(text):
+        text = str(text or "")
+        filled = SKILL_PARAM_RE.sub(lambda m: str(params.get(m.group(1), "")), text)
+        if SKILL_PARAM_RE.search(filled) or "{" in filled or "}" in filled:
+            raise Bad("参数未填全：" + text[:60])
+        return filled
+
     out = []
     for st in skill["steps"]:
-        def sub(m):
-            return str(params.get(m.group(1), ""))
-        arg = SKILL_PARAM_RE.sub(sub, st["arg"])
-        if SKILL_PARAM_RE.search(arg) or "{" in arg or "}" in arg:
-            raise Bad("参数未填全：" + st["arg"])
+        typ = st.get("type") or "action"
+        if typ == "wait":
+            out.append({"wait": st["ms"], "label": st.get("label") or "",
+                        "from": skill.get("name") or ""})
+            continue
+        if typ == "module":
+            ref = st["ref"]
+            child = by_id.get(ref)
+            if child is None or not child.get("enabled"):
+                raise Bad("引用的模块不存在或已停用：" + ref)
+            # Forward: child's declared params are filled from this step's
+            # params map, whose values may themselves be {parent params}.
+            child_params = {k: sub(v) for k, v in (st.get("params") or {}).items()}
+            needed = child.get("params") or []
+            missing = [p for p in needed if not str(child_params.get(p, ""))]
+            if missing:
+                raise Bad("模块「%s」缺少参数：%s" %
+                          (child.get("name") or ref, "、".join(missing)))
+            out.extend(fill_skill_steps(child, child_params, by_id,
+                                        _depth + 1, stack + [sid]))
+            continue
+        arg = sub(st["arg"])
         ok, norm = device_validate(st["action"], arg)
         if not ok:
             raise Bad("步骤参数不合法：%s %s" % (st["action"], arg[:60]))
         out.append({"action": st["action"], "arg": norm,
-                    "label": st.get("label") or ""})
+                    "label": st.get("label") or "", "from": skill.get("name") or ""})
     return out
 
 
-def skill_catalog(skills):
+def split_draft_object(obj):
+    """Fallback: turn an old-style flow/one-object AI reply into atomic drafts.
+
+    Only used when the model ignores the new `{"skills":[...]}` format. Each
+    whitelisted action becomes its own module; waits move into the assembly
+    suggestion so nothing waits inside a saved module.
+    """
+    raws, asm = [], []
+    if not isinstance(obj, dict) or not isinstance(obj.get("steps"), list):
+        return raws, asm
+    for st in obj["steps"]:
+        if not isinstance(st, dict):
+            continue
+        typ = str(st.get("type") or "action")
+        if typ == "wait":
+            try:
+                ms = int(st.get("ms"))
+            except (TypeError, ValueError):
+                continue
+            if MIN_WAIT_MS <= ms <= MAX_WAIT_MS:
+                asm.append({"type": "wait", "ms": ms,
+                            "label": str(st.get("label") or "")[:80]})
+            continue
+        if typ != "action":
+            continue  # old module refs cannot be mapped to fresh draft ids
+        action = str(st.get("action") or "").strip()
+        if action not in DEVICE_ACTIONS:
+            continue
+        arg = str(st.get("arg") or "").strip()
+        label = str(st.get("label") or action).strip()[:80]
+        names = SKILL_PARAM_RE.findall(arg)
+        desc = "用途：" + (label or action)
+        if names:
+            desc += "；参数：" + "、".join("{%s}" % n for n in names)
+        raw = {"name": (label or action)[:80], "desc": desc[:600],
+               "steps": [{"action": action, "arg": arg, "label": label}]}
+        if action in COORD_ACTIONS:
+            # A coordinate step cannot stand alone. Mark it as flow-bound so
+            # it never becomes a generic module the planner may pick freely.
+            raw["scope"] = "待指定流程"
+            raw["requires"] = []
+            raw["desc"] += "；注意：请补充所属流程与前置依赖模块"
+        raws.append(raw)
+        asm.append({"id": len(raws), "params": {}})
+    return raws, asm
+
+
+def assemble_flow(picks, by_id=None):
+    """Expand a planner's ON-THE-FLY flow into concrete atomic steps.
+
+    `picks` is a list of module picks and `wait` steps produced by the planner
+    in this conversation -- nothing is persisted as a flow. The exact same
+    function is used by live device execution and by the shared dry-run path,
+    so a preview matches what actually runs.
+    """
+    by_id = by_id if isinstance(by_id, dict) else {}
+    if not isinstance(picks, list) or len(picks) > MAX_SKILL_STEPS:
+        raise Bad("流程步骤数量不合法")
+    out = []
+    established = set()  # scopes supplied by modules already scheduled
+    for pick in picks:
+        if not isinstance(pick, dict):
+            raise Bad("流程步骤格式不对")
+        if str(pick.get("type") or "") == "wait":
+            try:
+                ms = int(pick.get("ms"))
+            except (TypeError, ValueError):
+                raise Bad("等待时长必须是毫秒数字")
+            if not (MIN_WAIT_MS <= ms <= MAX_WAIT_MS):
+                raise Bad("等待时长需在 %d–%d 毫秒之间" % (MIN_WAIT_MS, MAX_WAIT_MS))
+            out.append({"wait": ms, "label": str(pick.get("label") or "")[:80],
+                        "from": "现场组装"})
+            continue
+        sid = str(pick.get("id") or "").strip()
+        sk = by_id.get(sid)
+        if sk is None or sk.get("kind") != "module" or sk.get("enabled") is False:
+            raise Bad("引用的基础模块不存在或已停用：" + sid[:40])
+        params = pick.get("params") if isinstance(pick.get("params"), dict) else {}
+        params = {str(k): str(v) for k, v in params.items()}
+        missing = [p for p in (sk.get("params") or [])
+                   if not str(params.get(p, ""))]
+        if missing:
+            raise Bad("模块「%s」缺少参数：%s" %
+                      (sk["name"], "、".join(missing)))
+        # Dependency gate: a scope-bound module (typical: coordinate taps)
+        # is only legal after the flows it requires have been established.
+        # This prevents the planner from using "点第一条结果" before "启动B站".
+        need = [s for s in (sk.get("requires") or []) if s not in established]
+        if need:
+            raise Bad("模块「%s」依赖前置流程「%s」，请先把提供该流程的模块排在前面"
+                      % (sk["name"], "、".join(need)))
+        for st in sk["steps"]:
+            if (st.get("type") or "action") != "action":
+                raise Bad("模块「%s」含旧式步骤，不能现场组装" % sk["name"])
+            arg = str(st.get("arg") or "")
+            for name in SKILL_PARAM_RE.findall(arg):
+                if not str(params.get(name, "")):
+                    raise Bad("模块「%s」缺少参数：%s" % (sk["name"], name))
+            arg = SKILL_PARAM_RE.sub(lambda m: str(params.get(m.group(1), "")), arg)
+            if "{" in arg or "}" in arg:
+                raise Bad("参数占位符写法不对：" + arg[:60])
+            ok, norm = device_validate(st["action"], arg)
+            if not ok:
+                raise Bad("步骤参数不合法：%s %s" % (st["action"], arg[:60]))
+            out.append({"action": st["action"], "arg": norm,
+                        "label": st.get("label") or "", "from": sk["name"]})
+        if sk.get("scope"):
+            established.add(sk["scope"])
+    if len(out) > MAX_SKILL_STEPS:
+        raise Bad("组装后的流程超过 %d 个原子步骤" % MAX_SKILL_STEPS)
+    return out
+
+
+def skill_catalog(skills, target_id=None):
     """Compact text injected into the planner so it can match user intent."""
+    skills = usable_modules(skills)
     if not skills:
-        return "（当前没有可用的技能模块）"
+        return "（当前没有可用的基础模块）"
     lines = []
     for s in skills:
         ps = "、".join("%s(必填)" % p for p in s["params"]) or "无"
-        seq = " → ".join("%s[%s]" % (st["action"], st["arg"])
-                         for st in s["steps"])
-        lines.append("- id=%s ｜ 名称=%s ｜ 说明=%s ｜ 参数=%s ｜ 步骤=%s"
-                     % (s["id"], s["name"], s["desc"] or "（无说明）", ps, seq))
+        bits = ["%s[%s]" % (st["action"], st["arg"])
+                for st in s["steps"] if (st.get("type") or "action") == "action"]
+        scope = s.get("scope") or ""
+        req = "、".join(s.get("requires") or [])
+        marker = " ｜ ★本次被测" if target_id and s["id"] == target_id else ""
+        lines.append("- id=%s ｜ 名称=%s ｜ 说明=%s ｜ 参数=%s ｜ 所属流程=%s ｜ 依赖前置流程=%s ｜ 动作=%s%s"
+                     % (s["id"], s["name"], s["desc"] or "（无说明）", ps,
+                        scope or "通用", req or "无", " → ".join(bits), marker))
+    return "\n".join(lines)
+
+
+def run_skill_test(raw_skill, params, live=False):
+    """Dry-run or live test of one module/flow. Returns a JSON-safe dict.
+
+    dry-run: normalise + fully expand (module refs + waits) and return the
+    exact atomic plan, WITHOUT touching the device — this is what catches
+    AI-authored modules that look fine but are broken (bad refs, missing
+    params, illegal args, cycles).
+    live: execute the same plan step by step through the device bridge;
+    waits are slept by the backend, and every step reports ok/error/elapsed.
+    Fail-fast on the first failed action, like the real device mode.
+    """
+    by_id = {s["id"]: s for s in read_skills()}
+    sk = normalize_skill(raw_skill)
+    steps = fill_skill_steps(sk, params, by_id)
+    plan = []  # what would run — identical for dry and live
+    for st in steps:
+        if "wait" in st:
+            plan.append({"type": "wait", "wait_ms": st["wait"],
+                         "label": st.get("label") or "", "from": st.get("from") or ""})
+        else:
+            plan.append({"type": "action", "action": st["action"], "arg": st["arg"],
+                         "label": st.get("label") or "", "from": st.get("from") or ""})
+    out = {"ok": True, "dry": not live, "skill": sk["name"], "kind": sk.get("kind"),
+           "total": len(plan), "plan": plan}
+    if not live:
+        out["results"] = []
+        return out
+    return run_plan_test(plan, live, out)
+
+
+def run_plan_test(plan, live, out):
+    """Execute an already-expanded atomic plan step by step (shared by
+    single-module tests and AI-assembled flow tests)."""
+    global TEST_STOP_EPOCH
+    with TEST_STOP_LOCK:
+        epoch = TEST_STOP_EPOCH
+        TEST_STOP.clear()
+    log("skill test start: steps=%d epoch=%d" % (len(plan), epoch))
+
+    def stopped():
+        # Only a stop raised AFTER this run started counts. A stop left over
+        # from an earlier run already bumped the epoch before the snapshot,
+        # so it cannot masquerade as "测试已停止" on step 1 of this run.
+        with TEST_STOP_LOCK:
+            return TEST_STOP.is_set() and TEST_STOP_EPOCH > epoch
+
+    results = []
+    done = failed = 0
+    for i, st in enumerate(plan, 1):
+        if stopped():
+            break
+        t0 = time.time()
+        base = {"i": i, "total": len(plan), "label": st.get("label") or "",
+                "from": st.get("from") or ""}
+        if st["type"] == "wait":
+            # Plan entries carry `wait_ms` (see run_skill_test/run_flow_test);
+            # accept the raw `wait` spelling too for older in-flight callers.
+            raw_ms = st.get("wait_ms", st.get("wait"))
+            ms = max(0, min(MAX_WAIT_MS, int(raw_ms or 0)))
+            deadline = time.time() + ms / 1000.0
+            while time.time() < deadline:
+                if stopped():
+                    break
+                time.sleep(min(0.2, max(0.0, deadline - time.time())))
+            r = dict(base, type="wait", wait_ms=ms, ok=not stopped(),
+                     elapsed_ms=int((time.time() - t0) * 1000))
+            if not r["ok"]:
+                r["stop_source"] = "flag"
+            results.append(r)
+            if stopped():
+                break
+            done += 1
+            continue
+        try:
+            tid = device_submit(st["action"], st["arg"])
+        except Bad as ex:
+            results.append(dict(base, type="action", action=st["action"],
+                                ok=False, error=scrub(str(ex)), elapsed_ms=0))
+            failed += 1
+            break
+        deadline = time.time() + 35
+        result = None
+        while time.time() < deadline:
+            if stopped():
+                break
+            rr = device_result(tid)
+            if rr:
+                result = rr
+                break
+            time.sleep(0.25)
+        if stopped():
+            results.append(dict(base, type="action", action=st["action"],
+                                ok=False, error="测试已停止", stop_source="flag",
+                                elapsed_ms=int((time.time() - t0) * 1000)))
+            break
+        rr = result or {}
+        cancelled = bool(rr.get("cancelled"))
+        ok = bool(rr.get("ok")) and not cancelled
+        err = str(rr.get("error") or rr.get("err") or "")
+        if cancelled and not err:
+            err = "设备任务被取消"
+        if result is None and not err:
+            err = "设备未在 35 秒内返回结果"
+        extra = {"stop_source": "device_cancel"} if cancelled else {}
+        results.append(dict(base, type="action", action=st["action"], ok=ok,
+                            error=scrub(err)[:300] if err else "",
+                            elapsed_ms=int((time.time() - t0) * 1000), **extra))
+        if ok:
+            done += 1
+        else:
+            failed += 1
+            break
+    is_stopped = stopped()
+    out.update({"ok": not failed and not is_stopped, "stopped": is_stopped,
+                "done": done, "failed": failed, "results": results,
+                "epoch": epoch})
+    return out
+
+
+def make_test_plan(text, by_id, target_id):
+    """Validate an AI-assembled TEST flow. The target module must appear
+    exactly once; everything else is an optional prerequisite module/wait."""
+    picks, reply = parse_device_plan(text, set(by_id))
+    hits = [p for p in picks if str(p.get("id") or "") == target_id]
+    if len(hits) != 1:
+        raise Bad("测试流程必须包含且只包含一次被测模块，请重新组装")
+    for p in picks:
+        if p.get("id"):
+            p["name"] = (by_id[p["id"]].get("name") or p["id"])[:80]
+    return picks, reply
+
+
+def merge_flow_params(picks, params_by_id):
+    """Frontend-edited values override the AI's suggested ones per module."""
+    params_by_id = params_by_id if isinstance(params_by_id, dict) else {}
+    out = []
+    for p in picks or []:
+        p = dict(p)
+        if p.get("id"):
+            user = params_by_id.get(p["id"])
+            merged = dict(p.get("params") or {})
+            if isinstance(user, dict):
+                merged.update({str(k): str(v) for k, v in user.items()})
+            p["params"] = merged
+        out.append(p)
+    return out
+
+
+def run_flow_test(raw_skill, picks, params_by_id, live=False):
+    """Test a module INSIDE the AI-assembled flow it actually depends on.
+
+    The target may be an unsaved draft: it is injected as a virtual module so
+    the same assemble/execute path as a saved flow is used. Prerequisites come
+    from the saved module library only -- the AI cannot invent new actions.
+    """
+    target = normalize_skill(raw_skill)
+    by_id = {s["id"]: s for s in usable_modules()}
+    by_id[target["id"]] = target
+    merged = merge_flow_params(picks, params_by_id)
+    hits = [p for p in merged if str(p.get("id") or "") == target["id"]]
+    if len(hits) != 1:
+        raise Bad("测试流程必须包含且只包含一次被测模块")
+    steps = assemble_flow(merged, by_id)
+    plan = []
+    for st in steps:
+        if "wait" in st:
+            plan.append({"type": "wait", "wait_ms": st["wait"],
+                         "label": st.get("label") or "", "from": st.get("from") or ""})
+        else:
+            plan.append({"type": "action", "action": st["action"], "arg": st["arg"],
+                         "label": st.get("label") or "", "from": st.get("from") or ""})
+    out = {"ok": True, "dry": not live, "skill": target["name"],
+           "kind": "flow-test", "target_id": target["id"],
+           "total": len(plan), "plan": plan, "picks": merged}
+    if not live:
+        out["results"] = []
+        return out
+    return run_plan_test(plan, live, out)
+
+
+def make_skill_drafts(obj):
+    """Pure validation/mapping for the AI draft response (unit-testable)."""
+    if not isinstance(obj, dict):
+        raise Bad("AI 返回的模块草稿格式不对")
+    raws = obj.get("skills")
+    asm = obj.get("assembly") if isinstance(obj.get("assembly"), list) else []
+    if not isinstance(raws, list) or not raws:
+        # Tolerate an old-style single flow/object response by splitting its
+        # steps into atomic modules; waits move into the assembly suggestion.
+        raws, asm = split_draft_object(obj)
+    drafts = []
+    for raw in raws[:20]:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            drafts.append(normalize_skill(raw))
+        except Bad:
+            fallback = split_draft_object(raw)
+            for r2 in fallback[0][:20]:
+                try:
+                    drafts.append(normalize_skill(r2))
+                except Bad:
+                    continue
+    if not drafts:
+        raise Bad("AI 生成的草稿未通过安全检查，请再试或手动编辑")
+    assembly = []
+    for a in asm[:MAX_SKILL_STEPS]:
+        if not isinstance(a, dict):
+            continue
+        if str(a.get("type") or "") == "wait":
+            try:
+                ms = int(a.get("ms"))
+            except (TypeError, ValueError):
+                continue
+            if MIN_WAIT_MS <= ms <= MAX_WAIT_MS:
+                assembly.append({"type": "wait", "ms": ms,
+                                 "label": str(a.get("label") or "")[:80]})
+            continue
+        try:
+            idx = int(a.get("id")) - 1
+        except (TypeError, ValueError):
+            continue
+        if 0 <= idx < len(drafts):
+            params = {str(k): str(v) for k, v in
+                      (a.get("params") if isinstance(a.get("params"), dict) else {}).items()}
+            assembly.append({"id": drafts[idx]["id"], "name": drafts[idx]["name"],
+                             "params": params})
+    return {"skills": drafts, "assembly": assembly,
+            "reply": str(obj.get("reply") or "")[:2000]}
+
+
+def make_skill_repair_reply(obj, params):
+    """Validate an AI repair reply and dry-check it against the test params."""
+    fixed = obj.get("skill") if isinstance(obj, dict) else None
+    if not isinstance(fixed, dict):
+        raise Bad("AI 返回的修复草稿缺少模块定义")
+    try:
+        draft = normalize_skill(fixed)
+    except Bad as ex:
+        raise Bad("AI 修复草稿未通过安全检查：" + str(ex))
+    try:
+        fill_skill_steps(draft, params)
+        dry_ok, dry_error = True, ""
+    except Bad as ex:
+        dry_ok, dry_error = False, str(ex)
+    return {"skill": draft, "note": str(obj.get("note") or "")[:2000],
+            "dry_ok": dry_ok, "dry_error": dry_error}
+
+
+def skill_test_digest(test, params=None):
+    """Compact, scrubbed test log handed to the AI repair prompt."""
+    test = test if isinstance(test, dict) else {}
+    lines = ["测试方式：" + ("真机运行" if not test.get("dry") else "展开预览"),
+             "测试结果：" + ("通过" if test.get("ok") else "失败/未完成")]
+    if test.get("error"):
+        lines.append("错误：" + scrub(str(test["error"]))[:2000])
+    if params:
+        lines.append("测试参数：" + json.dumps(
+            {str(k): scrub(str(v))[:120] for k, v in params.items()},
+            ensure_ascii=False)[:2000])
+    picks = test.get("picks") if isinstance(test.get("picks"), list) else []
+    if picks:
+        lines.append("测试流程（含前置依赖，★为被测模块）：")
+        for i, p in enumerate(picks[:20], 1):
+            if not isinstance(p, dict):
+                continue
+            if str(p.get("type") or "") == "wait":
+                lines.append("  %d. 等待 %sms" % (i, p.get("ms") or 0))
+                continue
+            star = "★" if p.get("id") == test.get("target_id") else " "
+            pmap = p.get("params") if isinstance(p.get("params"), dict) else {}
+            lines.append("  %d.%s %s %s" % (i, star, p.get("name") or p.get("id") or "",
+                                            json.dumps(
+                                                {str(k): scrub(str(v))[:80] for k, v in pmap.items()},
+                                                ensure_ascii=False)[:400]))
+    plan = test.get("plan") if isinstance(test.get("plan"), list) else []
+    if plan:
+        lines.append("展开计划：")
+        for i, st in enumerate(plan[:40], 1):
+            if not isinstance(st, dict):
+                continue
+            what = ("等待 %sms" % st.get("wait_ms")) if st.get("type") == "wait" \
+                else ("%s %s" % (st.get("action") or "", st.get("arg") or ""))
+            lines.append("  %d. %s [%s]%s" % (
+                i, st.get("label") or "", what,
+                (" ← " + scrub(str(st["error"]))[:200]) if st.get("error") else ""))
+    results = test.get("results") if isinstance(test.get("results"), list) else []
+    if results:
+        lines.append("逐步执行结果：")
+        for r in results[:40]:
+            if not isinstance(r, dict):
+                continue
+            what = ("等待 %sms" % r.get("wait_ms")) if r.get("type") == "wait" \
+                else (r.get("action") or "")
+            lines.append("  %s %d/%d %s %s (%sms)%s" % (
+                "OK" if r.get("ok") else "FAIL", r.get("i") or 0,
+                r.get("total") or 0, r.get("label") or "", what,
+                r.get("elapsed_ms") or 0,
+                (" ← " + scrub(str(r["error"]))[:300]) if r.get("error") else ""))
     return "\n".join(lines)
 
 
@@ -1659,26 +2577,123 @@ RECONNECT_NOISE_RE = re.compile(
     r"transport error|connection reset|temporarily unavailable", re.I)
 NOISE_STREAK_LIMIT = 10
 
+# v122 (port from Cinder's offline-guard): an agent that keeps re-running the
+# same failing command ("curl" with no network, a bad path) can burn its whole
+# 24-round budget without progress. Stop early when the SAME command fails N
+# times in a row. Result-side only -- never injected into the prompt, so the
+# 64-token cache prefix is untouched. 0 disables it.
+REPEAT_FAIL_LIMIT = int(os.environ.get("CX_REPEAT_FAIL_LIMIT", "3") or 0)
+
 
 def is_reconnect_noise(text):
     return bool(RECONNECT_NOISE_RE.search(str(text or "")))
 
 
+def command_failed(data):
+    """Whether a `command` event reports a failed execution."""
+    if not isinstance(data, dict):
+        return False
+    status = str(data.get("status") or "").lower()
+    if status in ("failed", "error", "denied"):
+        return True
+    exit_code = data.get("exit")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+        return True
+    return False
+
+
+def command_key(data):
+    """v127: intent-level identity for a command.
+
+    The v122 key was the whole command string, so a model that rewrites the
+    same dead-end (`df -h`, `/system/bin/df -h`, `toybox df`, `env PATH=.. df`)
+    produced 4 different keys and the repeat-fail guard never tripped. We now
+    reduce to the core command INTENT: strip the Codex shell wrapper, device
+    verb (cxdevice box/shell), env assignments, absolute paths and common
+    shells/wrappers, then keep the executable basename + its leading flags.
+    Genuinely different commands still get different keys, so normal tool use
+    is never penalised.
+    """
+    if not isinstance(data, dict):
+        return ""
+    raw = str(data.get("command") or "")
+    s = " ".join(raw.split())
+    if not s:
+        return ""
+    # Codex wraps everything as: /bin/sh -c '...'  (or -c "...")
+    m = re.search(r"(?:^|\s)-c\s+(['\"])(.*?)\1\s*$", s)
+    if m:
+        s = m.group(2).strip()
+    # Strip device bridge verb so `cxdevice box df -h` ~= `df -h` intent.
+    s = re.sub(r"^cxdevice\s+(?:box|shell)\s+", "", s).strip()
+    # Drop env assignments / time prefixes / nested sh -c layers.
+    for _ in range(4):
+        prev = s
+        s = re.sub(r"^env\s+[A-Za-z_][A-Za-z0-9_]*=\S+\s+", "", s)
+        s = re.sub(r"^(?:command|builtin|exec)\s+", "", s)
+        s = re.sub(r"^(?:/bin/|/system/bin/|/system/xbin/|/vendor/bin/|/sbin/)?"
+                   r"(?:sh|bash|toybox)\s+(?:-c\s+)?", "", s)
+        m = re.search(r"(?:^|\s)-c\s+(['\"])(.*?)\1\s*$", s)
+        if m:
+            s = m.group(2).strip()
+        if s == prev:
+            break
+    # Intent = executable basename only. Flags are deliberately dropped so
+    # `df -h`, `df`, `toybox df` and `env PATH=.. df -h` collapse to ONE key.
+    parts = s.split()
+    for p in parts:
+        if not p.startswith("-"):
+            exe = p.rstrip("/").split("/")[-1].lower()
+            # Shell separators cling to the token (`df;`, `df&&`). Strip them
+            # so `command -v df; ls ...` still groups with plain `df`.
+            exe = re.sub(r"[;&|]+.*$", "", exe).strip("'\"`,)")
+            return exe
+    return ""
+
+
 # --- direct chat helpers (stdlib only) ------------------------------------
 # Shared by pure-chat / device-orchestration so both talk to the configured
 # OpenAI-compatible endpoint without the Codex CLI (no vision, no tool loop).
-DEVICE_PLAN_PROMPT = """你是本机手机控制的“编排器”，不是自由操控者。
-用户会用自然语言描述想做的事。你只能从下面的【技能模块清单】里挑选已有的模块，并为它的参数填空，拼装成一个执行流程。
+DEVICE_PLAN_PROMPT = """你是本机手机控制的“流程编排器”。
+基础模块已由用户做好并保存在【基础模块清单】里。每次都要根据本次目标，现场用这些模块组装一条流程；流程不保存，下次重新组装。
 
 铁律：
-1. 只能使用清单中出现的模块 id，绝不能编造模块 id，也不能直接点击/输入/打开应用，更不能要求截图或做视觉判断。
-2. 只能填写模块声明过的参数；没有合适模块就说清楚做不到，并提示用户去「模块 DIY」页新建。
-3. 只输出一个 JSON 对象，不要输出别的文字、解释或代码围栏：
-   {"steps":[{"id":"<模块id>","params":{"<参数名>":"<值>"}}], "reply":"给用户的简短说明"}
-4. steps 按顺序执行；不需要执行任何操作时 steps 填 []，并在 reply 里说明原因。
-5. reply 用中文，简短说明你准备做什么或为什么做不到。
+1. steps 里只能放两类元素：
+   - 模块引用：{"id":"<清单里的模块id>","params":{"<参数名>":"<值>"}}
+   - 等待：{"type":"wait","ms":1500,"label":"等待结果页加载"}
+2. 绝不能编造模块 id，绝不能自己写点击/输入/打开应用等动作，不能截图或做视觉判断。
+3. 只能填写模块声明过的参数，且每个必填参数都要给值；没有合适模块就说做不到，并提示去「模块 DIY」新建。
+4. 下一步依赖上一页结果时，必须在两步之间插入 wait：搜索后等结果页通常 1200–2000ms，
+   打开应用后等启动 800–1500ms；ms 取 50–15000。不要把等待写进模块，也不要省略。
+5. 步骤按顺序执行；不需要操作时 steps 填 []，并在 reply 里说明原因。
+6. 只输出一个 JSON 对象，不要输出别的文字、解释或代码围栏：
+   {"steps":[...], "reply":"给用户的简短说明"}
+7. reply 用中文，简短说明现场组装的顺序或为什么做不到。
+8. 清单里「所属流程」不是「通用」的模块只在对应流程里有效：标了「依赖前置流程」的模块
+   （典型是坐标点击/滑动）必须先安排能提供该流程的模块（如先启动B站、先进入搜索页），
+   否则整条流程会被安全检查拒绝。不要把坐标模块用在不相关的任务里。
 
-【技能模块清单】
+【基础模块清单】
+"""
+
+# Testing a single module in isolation is misleading: e.g. "B站直接搜索"
+# only works after B站 has been launched / the result page has loaded. This
+# prompt assembles the REAL prerequisite chain first, then the target module.
+TEST_PLAN_PROMPT = """你是手机模块的“测试流程编排器”。
+用户要测试一个基础模块；这个模块单独跑往往没有意义，必须从【基础模块清单】里挑出必要的前置模块（例如测试「B站直接搜索」前先启动B站），并在页面切换处插入等待，组装一条完整流程。
+
+铁律：
+1. steps 只能放两类元素：模块引用 {"id":"<清单id>","params":{...}} 与等待 {"type":"wait","ms":1500,"label":"..."}。
+   绝不能编造 id，不能自己写动作、截图或做视觉判断。
+2. ★标记的【本次被测】模块必须出现且只出现一次；其余模块只作为必要前置，不要塞无关步骤。
+3. 严格按依赖顺序：标注「依赖前置流程」的模块，必须先安排提供该流程的模块。
+   坐标点击/滑动模块只能在对应流程已建立后使用。
+4. 打开应用后等 800–1500ms；搜索/提交后等结果页 1200–2000ms（范围 50–15000ms）。
+5. 被测模块参数按给出的【测试参数】填写；前置模块参数从测试目标推断（例如同一个关键词），不能留空。
+6. 只输出一个 JSON 对象，不要解释或代码围栏：{"steps":[...],"reply":"..."}。
+   reply 用中文简短说明为什么需要这些前置模块。
+
+【基础模块清单】
 """
 
 
@@ -1733,9 +2748,19 @@ def parse_device_plan(text, valid_ids):
     for st in steps:
         if not isinstance(st, dict):
             raise Bad("执行计划含非法步骤")
+        if str(st.get("type") or "") == "wait":
+            try:
+                ms = int(st.get("ms"))
+            except (TypeError, ValueError):
+                raise Bad("等待时长必须是毫秒数字")
+            if not (MIN_WAIT_MS <= ms <= MAX_WAIT_MS):
+                raise Bad("等待时长需在 %d–%d 毫秒之间" % (MIN_WAIT_MS, MAX_WAIT_MS))
+            out.append({"type": "wait", "ms": ms,
+                        "label": str(st.get("label") or "")[:80]})
+            continue
         mid = str(st.get("id") or "")
         if mid not in valid_ids:
-            raise Bad("编排器引用了不存在的技能模块：" + mid[:40])
+            raise Bad("编排器引用了不存在的基础模块：" + mid[:40])
         params = st.get("params") if isinstance(st.get("params"), dict) else {}
         params = {str(k): str(v) for k, v in params.items()}
         out.append({"id": mid, "params": params})
@@ -2323,9 +3348,9 @@ class Runner:
         bridge. No Codex, no free-form actions, no vision loop: one cheap
         planning call + deterministic execution bound to declared modules."""
         t0 = time.time()
-        skills = [s for s in read_skills() if s.get("enabled")]
+        skills = usable_modules()
         if not skills:
-            self.emit(job, "error", {"message": "还没有可用的技能模块。请先到「模块 DIY」页用自然语言创建并启用一个模块。"})
+            self.emit(job, "error", {"message": "还没有可用的基础模块。请先到「模块 DIY」页用自然语言创建并启用模块。"})
             self._finish(job, 1, "")
             return
         by_id = {s["id"]: s for s in skills}
@@ -2351,14 +3376,19 @@ class Runner:
                          "stderr": (text or "")[-2000:], "time": int(time.time())}
             self._finish(job, 1, msg)
             return
-        # Resolve picks to concrete, validated steps BEFORE executing anything.
-        resolved = []  # list of (label, action, arg)
+        # Resolve the on-the-fly plan to concrete ATOMIC steps BEFORE touching
+        # the device. `assemble_flow` is also used by the plan dry-run, so a
+        # preview matches what actually runs. Nothing here is persisted.
+        resolved = []  # list of (label, action, arg) where action=="wait" means backend sleep
         try:
-            for pick in picks:
-                sk = by_id[pick["id"]]
-                for st in fill_skill_steps(sk, pick["params"]):
-                    resolved.append((sk["name"] + ((" · " + st["label"]) if st["label"] else ""),
-                                     st["action"], st["arg"]))
+            for st in assemble_flow(picks, by_id):
+                label = st.get("label") or ""
+                prefix = st.get("from") or "现场组装"
+                full = prefix + ((" · " + label) if label else "")
+                if "wait" in st:
+                    resolved.append((full, "wait", str(st["wait"])))
+                else:
+                    resolved.append((full, st["action"], st["arg"]))
         except Bad as ex:
             self.emit(job, "error", {"message": "技能参数有误：" + scrub(str(ex))})
             self._finish(job, 1, "")
@@ -2380,6 +3410,19 @@ class Runner:
         for i, (label, action, arg) in enumerate(resolved, 1):
             if job["stop"].is_set():
                 break
+            if action == "wait":
+                # Backend-owned delay: never crosses the device bridge, and
+                # polls the stop flag so "stop" cuts a long wait short.
+                ms = max(0, min(MAX_WAIT_MS, int(arg or 0)))
+                self.emit(job, "step", {"i": i, "total": len(resolved), "label": label,
+                                        "action": "wait", "wait_ms": ms, "ok": True})
+                deadline = time.time() + ms / 1000.0
+                while time.time() < deadline:
+                    if job["stop"].is_set():
+                        break
+                    time.sleep(min(0.2, max(0.0, deadline - time.time())))
+                done += 1
+                continue
             try:
                 tid = device_submit(action, arg)
             except Bad as ex:
@@ -2516,7 +3559,9 @@ class Runner:
                  "noise": 0, "noise_cap": False,
                  "tokens": 0, "budget_cap": False,
                  "tool_rounds": 0, "round_cap": False, "time_cap": False,
-                 "cap_reason": "", "cap_notified": False}
+                 "cap_reason": "", "cap_notified": False,
+                 # v122: consecutive failing commands (v127: grouped by INTENT)
+                 "repeat_cmd": "", "repeat_n": 0, "repeat_cap": False}
 
         def live(status, phase):
             """Snapshot the running state into diag, including live stderr so
@@ -2670,6 +3715,27 @@ class Runner:
                 # command / mcp tool / file change is one agentic step.
                 if name in ("command", "tool", "files"):
                     state["tool_rounds"] += 1
+                    # v122: same command failing repeatedly -> stop before it
+                    # burns the whole round budget (Cinder offline-guard idea).
+                    if name == "command" and REPEAT_FAIL_LIMIT:
+                        key = command_key(data)
+                        if key and command_failed(data):
+                            # v127: key is the command INTENT (basename), so
+                            # rewrites of one missing binary count together.
+                            state["repeat_n"] = state["repeat_n"] + 1 if key == state["repeat_cmd"] else 1
+                            state["repeat_cmd"] = key
+                            if state["repeat_n"] >= REPEAT_FAIL_LIMIT and not state["repeat_cap"]:
+                                state["repeat_cap"] = True
+                                state["round_cap"] = True
+                                state["cap_reason"] = (
+                                    "相同的命令意图连续失败 %d 次，已停止以防空转：%s"
+                                    "（换路径/加 toybox/加 env 前缀不会重置计数）"
+                                    % (state["repeat_n"], key[:120]))
+                                live("运行中（连续失败 %d 次，即将停止）" % state["repeat_n"], "repeat_cap")
+                        else:
+                            # A success or a different command clears the streak.
+                            state["repeat_cmd"] = ""
+                            state["repeat_n"] = 0
                     if RUN_TOOL_ROUNDS and state["tool_rounds"] >= RUN_TOOL_ROUNDS \
                             and not state["round_cap"]:
                         state["round_cap"] = True
@@ -2693,7 +3759,10 @@ class Runner:
                     and not state["cap_notified"]:
                 state["cap_notified"] = True
                 state["completed_at"] = time.time()
-                if state["round_cap"]:
+                if state.get("repeat_cap"):
+                    msg = ("本次运行已自动停止：" + state.get("cap_reason", "同一命令连续失败")
+                           + "。请换一种方式或直接告诉我该怎么做，不要反复执行同一条失败命令。")
+                elif state["round_cap"]:
                     msg = ("本次运行已自动停止：连续执行了 %d 步工具操作（上限 %d 步），"
                            "为防止单次指令陷入无限循环已中断。请把任务拆成多条消息分次执行。"
                            % (state["tool_rounds"], RUN_TOOL_ROUNDS))
@@ -3624,12 +4693,23 @@ def recent_history(sid, n=None, char_budget=None, with_ids=False):
         u = str(t.get("user_input") or "").strip()
         if u:
             pair.append(_msg("user", u))
-        ans = ""
+        # A single Codex turn can emit several agent_message events: a short
+        # "I'll check..." preamble, then command_execution(s), then the final
+        # answer. The UI history path (with_ids=True, used by /api/history for
+        # the launcher AI window) must show ALL of them joined — matching the
+        # Web renderer's renderSessionHistory — otherwise the last message
+        # (the actual answer) disappears after end+refreshHistory and looks
+        # "truncated". Keep the with_ids=False branch to the first message so
+        # any model-facing replay prefix stays byte-identical (cache red line).
+        texts = []
         for e in (t.get("events") or []):
             if e.get("event") == "message" and isinstance(e.get("data"), dict):
-                ans = str(e["data"].get("text") or "").strip()
-                if ans:
-                    break
+                tx = str(e["data"].get("text") or "").strip()
+                if tx:
+                    texts.append(tx)
+                    if not with_ids:
+                        break
+        ans = "\n\n".join(texts)
         if ans:
             pair.append(_msg("assistant", ans))
         cost = sum(len(m["content"]) for m in pair)
@@ -6111,7 +7191,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"done": False})
             return self.send_json({"done": True, "result": r})
         if path == "/api/device/actions" and method == "GET":
-            return self.send_json({"actions": list(DEVICE_ACTIONS)})
+            return self.send_json({"actions": list(DEVICE_CLI_ACTIONS)})
         if path == "/api/device/cancel" and method == "POST":
             # Emergency stop for the device chain, independent of any chat job.
             n = device_cancel_all("已停止：紧急取消")
@@ -6119,6 +7199,186 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/device/status" and method == "GET":
             with DEVICE_LOCK:
                 return self.send_json({"gen": DEVICE_GEN, "queued": len(DEVICE_Q)})
+        # -- v124 remote box bridge config ------------------------------------
+        if path == "/api/box/config" and method == "GET":
+            c = box_config()
+            # Never return the secret; only whether one is set and valid.
+            # v140: also hand back every candidate so the UI can show/edit all
+            # of them (WiFi + ZeroTier + LAN) instead of one hard-coded URL.
+            return self.send_json({"enabled": c["enabled"], "url": c["url"],
+                                   "urls": box_candidates(),
+                                   "has_key": len(c["key"]) >= 8,
+                                   "target_ok": box_target_ok()})
+        if path == "/api/box/config" and method == "POST":
+            b = self.json_body(16384)
+            cur = box_config()
+            nxt = {
+                "enabled": bool(b.get("enabled", cur["enabled"])),
+                "url": str(b.get("url", cur["url"])).strip()[:512],
+                "key": str(b.get("key", cur["key"])).strip()[:256],
+            }
+            # v140: optional candidate list (newline / comma separated addresses
+            # are split client-side too). Normalize: cleartext http, dedupe, cap.
+            # Keep `url` pinned to the current address so frozen readers work.
+            cands = []
+            raw_urls = b.get("urls", None)
+            if isinstance(raw_urls, list):
+                for item in raw_urls:
+                    s = str(item or "").strip().rstrip("/")
+                    uu = urllib.parse.urlsplit(s)
+                    if s and s not in cands and uu.scheme == "http" and uu.hostname:
+                        cands.append(s[:512])
+                    if len(cands) >= BOX_CANDIDATE_MAX:
+                        break
+            if cands:
+                if nxt["url"] not in cands:
+                    nxt["url"] = cands[0]
+                nxt["urls"] = cands
+            else:
+                # Legacy single-URL save: keep urls = [url] for the resolver.
+                nxt["urls"] = [nxt["url"]] if nxt["url"] else []
+            u = urllib.parse.urlsplit(nxt["url"])
+            if nxt["enabled"] and (u.scheme != "http" or not u.hostname):
+                raise Bad("盒子地址必须是 http://IP:端口")
+            if nxt["enabled"] and not cands and len(nxt["urls"]) == 0:
+                raise Bad("请至少填写一个盒子地址")
+            if nxt["enabled"] and len(nxt["key"]) < 8:
+                raise Bad("共享密钥至少 8 位")
+            with BOX_LOCK:
+                # Private 0600 file: store verbatim. scrub() is for logs only --
+                # applying it here could corrupt a key that looks like a token.
+                write_private(BOX_FILE, json.dumps(nxt, ensure_ascii=False))
+            log("box bridge config enabled=%s url=%s candidates=%d" %
+                (nxt["enabled"], nxt["url"], len(nxt["urls"])))
+            return self.send_json({"ok": True, "enabled": nxt["enabled"],
+                                   "url": nxt["url"], "urls": nxt["urls"],
+                                   "has_key": len(nxt["key"]) >= 8,
+                                   "target_ok": box_target_ok()})
+        if path == "/api/box/weburl" and method == "GET":
+            # v131 remote web console: hand the browser a ready-to-load URL for
+            # the box-hosted UI. The token rides in ?k= because a WebView page
+            # navigation cannot attach the X-Box-Key header. Served only to the
+            # local authenticated WebView; fail-closed when bridge is off.
+            if not box_target_ok():
+                raise Bad("盒子桥接未启用：请到「远程 Web 控制台 → 设置」开启并填写地址与密钥")
+            # v140: resolve first so a WiFi change picks the reachable address.
+            probe = box_resolve()
+            if not probe.get("ok"):
+                raise Bad(probe.get("error") or "所有候选地址均不可达")
+            c = box_config()
+            base = probe["url"].rstrip("/")
+            full = base + "/ui?k=" + urllib.parse.quote(c["key"], safe="")
+            return self.send_json({"ok": True, "base": base, "url": full,
+                                   "need_box_version": "v131+"})
+        if path == "/api/box/ping" and method == "POST":
+            if not box_target_ok():
+                raise Bad("盒子桥接未启用或配置不完整")
+            # v140: probe every candidate, pin the reachable one, report tried.
+            out = box_resolve()
+            if not out.get("engine"):
+                out["engine"] = "box-su"
+            return self.send_json(out)
+        if path == "/api/box/exec" and method == "POST":
+            # v129: synchronous root shell for the frontend box console. Unlike
+            # `cxdevice box` (AI/queue path) this returns the result directly so
+            # manual button clicks see output immediately. No prompt bytes.
+            b = self.json_body(64 * 1024)
+            cmd = str(b.get("cmd") or "").strip()
+            if not cmd or len(cmd) > RAW_SHELL_MAX_CHARS:
+                raise Bad("命令参数不合法（1～%d 字符）" % RAW_SHELL_MAX_CHARS)
+            if not box_target_ok():
+                raise Bad("盒子桥接未启用：请到「手机控制 → 远程电视盒子」开启并测试连接")
+            c = box_config()
+            out = {"ok": False, "engine": "box-su", "cmd": cmd}
+            try:
+                payload = json.dumps({"cmd": cmd}).encode("utf-8")
+                req = urllib.request.Request(
+                    c["url"].rstrip("/") + "/bridge/exec", data=payload,
+                    method="POST", headers={"Content-Type": "application/json",
+                                            "X-Box-Key": c["key"]})
+                with urllib.request.urlopen(req, timeout=BOX_TIMEOUT) as resp:
+                    out = json.loads(resp.read(BOX_MAX_OUT + 4096)
+                                     .decode("utf-8", "replace"))
+                log("BOX CONSOLE EXEC ok=%s cmd=%s" % (out.get("ok"), cmd[:120]))
+            except Exception as ex:
+                out["error"] = safe_err(ex)
+            return self.send_json(out)
+        if path == "/api/box/action" and method == "POST":
+            # v129: frontend-driven device control. The USER picks the target
+            # (phone tab = native queue, box tab = here). No AI, no prompt
+            # bytes: purely a direct action proxy to the box bridge.
+            BOX_ACTIONS = ("tap", "swipe", "text", "key", "openapp",
+                           "home", "back", "screenshot")
+            b = self.json_body(8192)
+            act = str(b.get("action") or "")
+            arg = str(b.get("arg") or "")
+            if act not in BOX_ACTIONS:
+                raise Bad("不支持的盒子动作：%s" % act[:40])
+            if not box_target_ok():
+                raise Bad("盒子桥接未启用：请到「手机控制 → 远程电视盒子」开启并测试连接")
+            c = box_config()
+            out = {"ok": False, "engine": "box-su", "action": act}
+            try:
+                payload = json.dumps({"action": act, "arg": arg}).encode("utf-8")
+                req = urllib.request.Request(
+                    c["url"].rstrip("/") + "/bridge/action", data=payload,
+                    method="POST", headers={"Content-Type": "application/json",
+                                            "X-Box-Key": c["key"]})
+                with urllib.request.urlopen(req, timeout=BOX_TIMEOUT) as resp:
+                    out = json.loads(resp.read(BOX_MAX_OUT + 4 * 1024 * 1024)
+                                     .decode("utf-8", "replace"))
+                log("BOX ACTION %s %s ok=%s" % (act, arg[:80], out.get("ok")))
+            except Exception as ex:
+                out["error"] = safe_err(ex)
+            return self.send_json(out)
+        # -- v130 remote device session chat proxy ----------------------------
+        # The phone never runs the AI here: it relays text to the box, where
+        # AgentEngine runs on-root, and polls back the event stream. No prompt
+        # bytes, no cache involvement, purely a transport layer.
+        if path == "/api/box/chat/send" and method == "POST":
+            b = self.json_body(16 * 1024)
+            sid = box_chat_id(b.get("id"))
+            text = str(b.get("text") or "").strip()
+            if not text or len(text) > 4000:
+                raise Bad("消息不能为空且不超过 4000 字符")
+            out = box_chat_call("send", {"id": sid, "text": text})
+            log("BOX CHAT send id=%s ok=%s" % (sid, out.get("ok")))
+            return self.send_json(out)
+        if path == "/api/box/chat/poll" and method == "POST":
+            b = self.json_body(8192)
+            sid = box_chat_id(b.get("id"))
+            since = b.get("since", 0)
+            try: since = max(0, int(since))
+            except (ValueError, TypeError): since = 0
+            return self.send_json(box_chat_call("poll", {"id": sid, "since": since}))
+        if path == "/api/box/chat/stop" and method == "POST":
+            sid = box_chat_id(self.json_body(8192).get("id"))
+            return self.send_json(box_chat_call("stop", {"id": sid}))
+        if path == "/api/box/chat/reset" and method == "POST":
+            sid = box_chat_id(self.json_body(8192).get("id"))
+            return self.send_json(box_chat_call("reset", {"id": sid}))
+        if path == "/api/box/chat/list" and method == "GET":
+            return self.send_json(box_chat_call("list", {}))
+        if path == "/api/box/arm" and method == "POST":
+            # Toggle root execution on the box. Fail-closed if bridge off.
+            if not box_target_ok():
+                raise Bad("盒子桥接未启用：请在「远程设备会话 → 设置」开启开关并测试连接")
+            b = self.json_body(8192)
+            armed = bool(b.get("armed", True))
+            c = box_config()
+            out = {"ok": False, "armed": armed}
+            try:
+                payload = json.dumps({"armed": armed}).encode("utf-8")
+                req = urllib.request.Request(
+                    c["url"].rstrip("/") + "/bridge/arm", data=payload,
+                    method="POST", headers={"Content-Type": "application/json",
+                                            "X-Box-Key": c["key"]})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    out = json.loads(resp.read(4096).decode("utf-8", "replace"))
+                log("BOX ARM %s" % armed)
+            except Exception as ex:
+                out["error"] = safe_err(ex)
+            return self.send_json(out)
         # -- user-authored skill modules (module DIY) --------------------------
         if path == "/api/skills" and method == "GET":
             return self.send_json({"skills": read_skills()})
@@ -6146,38 +7406,211 @@ class Handler(BaseHTTPRequestHandler):
                 if s["id"] == sid:
                     s["enabled"] = enabled
             return self.send_json({"skills": write_skills(cur)})
+        if path == "/api/skills/test/plan" and method == "POST":
+            # v115: assemble the dependency chain FIRST. Testing a module in
+            # isolation is wrong when it needs a prerequisite (launch B站,
+            # open the search page, wait for results) to be meaningful.
+            b = self.json_body(256 * 1024)
+            raw = b.get("skill") if isinstance(b.get("skill"), dict) else None
+            if raw is None:
+                raise Bad("没有要测试的模块")
+            try:
+                target = normalize_skill(raw)
+            except Bad as ex:
+                raise Bad("模块定义有误：" + str(ex))
+            params = b.get("params") if isinstance(b.get("params"), dict) else {}
+            params = {str(k): str(v) for k, v in params.items()}
+            goal = str(b.get("goal") or "").strip()[:2000]
+            by_id = {s["id"]: s for s in usable_modules()}
+            by_id[target["id"]] = target  # allow testing an unsaved draft
+            catalog = skill_catalog(list(by_id.values()), target_id=target["id"])
+            prompt = (
+                TEST_PLAN_PROMPT + catalog +
+                "\n【本次被测】id=" + target["id"] + "，名称=" + target["name"] +
+                "，说明=" + (target["desc"] or "（无）") +
+                "，所属流程=" + (target.get("scope") or "通用") +
+                "，依赖前置流程=" + ("、".join(target.get("requires") or []) or "无") +
+                "\n【测试参数】" + (json.dumps(params, ensure_ascii=False)[:1500] or "（无）") +
+                "\n【测试目标】" + (goal or target["desc"] or target["name"]))
+            try:
+                text, usage = direct_chat([
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": "按上面的规则组装测试流程，只输出 JSON。"},
+                ], timeout=120)
+            except Exception as ex:
+                raise Bad("AI 组装测试流程失败：" + scrub(str(ex)))
+            try:
+                picks, reply = make_test_plan(text, by_id, target["id"])
+                picks = merge_flow_params(picks, {target["id"]: params})
+                plan = assemble_flow(picks, by_id)
+            except (Bad, ValueError) as ex:
+                raise Bad("测试流程组装失败：" + scrub(str(ex)))
+            return self.send_json({"picks": picks, "plan": plan, "reply": reply,
+                                   "total": len(plan), "target_id": target["id"]})
+        if path == "/api/skills/test" and method == "POST":
+            b = self.json_body(256 * 1024)
+            raw = b.get("skill") if isinstance(b.get("skill"), dict) else None
+            if raw is None:
+                raise Bad("没有可测试的模块")
+            params = b.get("params") if isinstance(b.get("params"), dict) else {}
+            params = {str(k): str(v) for k, v in params.items()}
+            live = bool(b.get("live"))
+            picks = b.get("picks")
+            try:
+                if isinstance(picks, list) and picks:
+                    result = run_flow_test(raw, picks, b.get("params_by_id"), live)
+                else:
+                    result = run_skill_test(raw, params, live)
+            except Bad as ex:
+                raise Bad("测试失败：" + str(ex))
+            return self.send_json(result)
+        if path == "/api/skills/test/stop" and method == "POST":
+            global TEST_STOP_EPOCH
+            with TEST_STOP_LOCK:
+                TEST_STOP_EPOCH += 1
+                TEST_STOP.set()
+                epoch = TEST_STOP_EPOCH
+            cancelled = device_cancel_all("测试已停止")
+            log("skill test stop: epoch=%d cancelled=%d" % (epoch, cancelled))
+            return self.send_json({"stopped": True, "cancelled": cancelled,
+                                   "epoch": epoch})
+        if path == "/api/skills/save-many" and method == "POST":
+            # Batch-save the atomic modules split out of one natural-language
+            # spec, so "one sentence -> whole flow" persists only small units.
+            b = self.json_body(256 * 1024)
+            raws = b.get("skills")
+            if not isinstance(raws, list) or not raws:
+                raise Bad("没有要保存的模块草稿")
+            cur = read_skills()
+            saved = []
+            for raw in raws[:MAX_SKILLS]:
+                try:
+                    new = normalize_skill(raw)
+                except Bad as ex:
+                    raise Bad("草稿保存失败：" + str(ex))
+                cur = [s for s in cur if s["id"] != new["id"]]
+                cur.append(new)
+                saved.append(new["id"])
+            return self.send_json({"skills": write_skills(cur), "saved": saved})
+        if path == "/api/skills/repair" and method == "POST":
+            # One-click repair: the module plus its scrubbed test log goes to
+            # the cheap direct-chat endpoint. The returned draft is validated
+            # and loaded into the editor for confirmation -- never auto-saved.
+            b = self.json_body(256 * 1024)
+            raw = b.get("skill") if isinstance(b.get("skill"), dict) else None
+            if raw is None:
+                raise Bad("没有可修复的模块")
+            params = b.get("params") if isinstance(b.get("params"), dict) else {}
+            params = {str(k): str(v) for k, v in params.items()}
+            test = b.get("test") if isinstance(b.get("test"), dict) else {}
+            if isinstance(b.get("picks"), list):
+                test["picks"] = b["picks"]
+                test["target_id"] = str(b.get("target_id") or "")
+            note = str(b.get("note") or "").strip()[:2000]
+            try:
+                sk = normalize_skill(raw)
+                sk_json = json.dumps(sk, ensure_ascii=False)
+                sk_err = ""
+            except Bad as ex:
+                sk_json = json.dumps(raw, ensure_ascii=False)[:8000]
+                sk_err = "当前草稿未通过检查：" + str(ex)
+            repair_prompt = (
+                "你是手机基础模块修复器。下面这个模块在测试中失败或没达到目标。"
+                "请依据日志修复它，只输出一个 JSON 对象，不要解释、不要代码围栏：\n"
+                "{\"skill\":{\"name\":\"<模块名>\",\"desc\":\"<用途>\","
+                "\"scope\":\"<所属流程>\",\"requires\":[\"<前置流程>\"],"
+                "\"steps\":[{\"action\":\"<动作>\",\"arg\":\"<参数>\",\"label\":\"<中文说明>\"}]},"
+                "\"note\":\"<简短说明改了什么>\"}\n"
+                "铁律：\n"
+                "1. 只修复这一个基础模块：steps 只含 action，不含 wait、type:module、kind。"
+                "等待由对话里的流程编排现场插入，不属于模块。\n"
+                "1b. 保留原来的 scope / requires；若模块含 tap 或 swipe 坐标动作，"
+                "scope 不能留空，并正确填写它依赖的前置流程（如先启动B站）。\n"
+                "2. 如果模块缺了必要动作（例如只打开搜索页却没点结果），可以补入白名单动作；"
+                "但不要把整条流程塞进一个模块，也不要写裸 shell。\n"
+                "3. 搜索类优先 appsearch 一步直达（别名：" + ", ".join(APP_SEARCH_ALIASES) +
+                "，也可用官方包名），不要 tap+text+ENTER 猜坐标。\n"
+                "4. 可用 action：" + ", ".join(DEVICE_ACTIONS) + "；参数要求：" +
+                "; ".join("%s=%s" % (k, v) for k, v in DEVICE_ARG_RE.items()) + "。\n"
+                "5. 需要用户填写的值写成 {参数名}（中文合法），并在 desc 说明含义；"
+                "参数名只含字母、数字、下划线或中文，以字母/中文开头。\n"
+                "6. 若日志显示参数没填全或坐标/包名无效，优先改成参数占位符或应用别名。\n"
+                "7. 日志中的测试流程含前置模块（如先启动B站）；它们只是依赖条件，"
+                "不要把它们塞进被测模块，也不要删除被测模块的 scope/依赖声明。\n"
+                "原模块：" + sk_json + "\n" + sk_err + "\n"
+                "测试日志：\n" + skill_test_digest(test, params) + "\n"
+                "用户补充：" + (note or "（无）"))
+            try:
+                text, _ = direct_chat([
+                    {"role": "system", "content": repair_prompt},
+                    {"role": "user", "content": "按日志修复这个基础模块，只输出 JSON。"},
+                ], timeout=120)
+            except Exception as ex:
+                raise Bad("AI 修复失败：" + scrub(str(ex)))
+            s = (text or "").strip()
+            st, en = s.find("{"), s.rfind("}")
+            if st < 0 or en <= st:
+                raise Bad("AI 没有返回可用的修复草稿，请再试或手动编辑")
+            try:
+                obj = json.loads(s[st:en + 1])
+            except ValueError:
+                raise Bad("AI 返回的修复草稿不是合法 JSON")
+            return self.send_json(make_skill_repair_reply(obj, params))
         if path == "/api/skills/draft" and method == "POST":
-            # AI-assisted authoring: one cheap direct call turns a natural
-            # language spec into a whitelist-only skill draft (not saved).
-            spec = str(self.json_body().get("spec") or "").strip()[:8000]
+            # AI-assisted authoring: one cheap direct call splits a natural
+            # language spec into ATOMIC modules plus a suggested on-the-fly
+            # assembly (waits live only in the assembly, never in a module).
+            b = self.json_body(256 * 1024)
+            spec = str(b.get("spec") or "").strip()[:8000]
             if not spec:
                 raise Bad("请先描述这个技能模块要做什么")
             draft_prompt = (
-                "你是手机技能脚本编辑器。用户会用自然语言描述一个单步或多步的手机操作。"
-                "把它转换成一个 JSON 技能模块，只输出 JSON 对象，不要解释、不要代码围栏。\n"
-                "格式：{\"name\":\"简短名称\",\"desc\":\"给用户和编排器看的用途说明\","
-                "\"steps\":[{\"action\":\"<动作>\",\"arg\":\"<参数>\",\"label\":\"<这一步的中文说明>\"}]}\n"
-                "可用的 action 只有这些：" + ", ".join(DEVICE_ACTIONS) + "。\n"
-                "每个 action 的参数要求：" + "; ".join(
+                "你是手机技能脚本编辑器。用户可能只描述一个动作，也可能一句话描述一整个流程"
+                "（例如「打开B站→点搜索栏→输入关键词→等结果页→点第一条」）。"
+                "无论哪种情况，都必须把每一步拆成【基础单元模块】分别保存：模块只含白名单动作，"
+                "绝不把等待写进模块，也不保存整条流程。只输出一个 JSON 对象，不要解释、不要代码围栏。\n"
+                "顶层格式：{\"skills\":[{\"name\":\"<模块名>\",\"desc\":\"<用途>\","
+                "\"scope\":\"<所属流程名，通用模块留空字符串>\",\"requires\":[\"<前置流程名>\"],"
+                "\"steps\":[{\"action\":\"<动作>\",\"arg\":\"<参数>\",\"label\":\"<中文说明>\"}]}],"
+                "\"assembly\":[{\"id\":1,\"params\":{\"参数名\":\"{参数名}\"}},"
+                "{\"type\":\"wait\",\"ms\":1500,\"label\":\"等待结果页加载\"}],"
+                "\"reply\":\"<给用户的简短说明>\"}\n"
+                "规则：\n"
+                "1. skills 数组每个元素就是一个基础模块，尽量一个动作一个模块；"
+                "每个模块只含 action 步骤，不含 wait / type:module / kind 字段。\n"
+                "1b. 每个模块都要给 scope 和 requires：scope 是它所属的流程/场景名"
+                "（如 bili-search），执行后即建立该流程；requires 是必须先建立的前置流程"
+                "（如启动B站模块 scope=bili，点搜索结果模块 scope=bili-search、requires=[bili]）。"
+                "通用动作（开关Wi-Fi、打开网址等）scope 留空、requires=[]。"
+                "含 tap 或 swipe 坐标动作的模块 scope 不能留空，否则草稿会被拒绝。\n"
+                "2. assembly 是本次目标现场组装的建议，id 是 skills 数组的 1 起始序号，"
+                "不是模块 id；params 用该模块声明的参数名（值可写 {参数名}）。"
+                "下一步依赖上一页结果时，必须在两步之间插入 wait（搜索后 1200–2000ms，"
+                "打开应用后 800–1500ms，范围 50–15000ms）。等待只出现在 assembly 里。"
+                "assembly 必须把提供前置流程的模块排在依赖它的坐标模块之前"
+                "（如先启动B站再点搜索结果），否则组装会被拒绝。\n"
+                "3. 可用的 action 只有这些：" + ", ".join(DEVICE_ACTIONS) + "。\n"
+                "4. 每个 action 的参数要求：" + "; ".join(
                     "%s=%s" % (k, v) for k, v in DEVICE_ARG_RE.items()) + "。\n"
-                "【重要 · 应用内搜索】用户说「打开某 App 搜索/搜歌/搜东西」时，"
-                "优先用 appsearch，一步即可直达搜索页，不要用 tap+text+ENTER 去猜坐标"
-                "（坐标不可靠、中文输入常失败）。格式：appsearch 的应用别名/包名 + 空格 + 关键词。"
+                "5. 【应用内搜索】用户说「打开某 App 搜索/搜歌/搜东西」时，"
+                "优先用 appsearch 一步直达搜索页，不要 tap+text+ENTER 猜坐标"
+                "（坐标不可靠、中文输入常失败）。格式：appsearch 别名/包名 + 空格 + 关键词。"
                 "可用别名：" + ", ".join(APP_SEARCH_ALIASES) + "；也可用官方包名。"
                 "例：{\"action\":\"appsearch\",\"arg\":\"bili {关键词}\","
-                "\"label\":\"打开B站搜索页并搜索\"}。\n"
-                "需要由用户在使用时填写的值写成 {参数名}，中文参数名（如 {关键词}）完全合法，"
-                "并在 desc 里说明每个参数的含义。参数名以字母/中文开头，只含字母、数字、下划线或中文。"
-                "不确定包名时用别名，别猜 Activity 类名，也不要写 am/pm/input 等裸 shell。步骤不要超过 30 个。\n"
-                "只输出一个 JSON 对象，形如："
-                "{\"name\":\"打开B站搜索\",\"desc\":\"打开哔哩哔哩搜索 {关键词}\","
-                "\"steps\":[{\"action\":\"appsearch\",\"arg\":\"bili {关键词}\","
-                "\"label\":\"直达B站搜索结果\"}]}\n"
+                "\"label\":\"直达B站搜索页并搜索\"}。\n"
+                "6. 需要用户填写的值写成 {参数名}（中文参数名完全合法），在对应模块 desc 里"
+                "说明含义。参数名以字母/中文开头，只含字母、数字、下划线或中文。"
+                "不确定包名用别名，别猜 Activity 类名，不要写 am/pm/input 等裸 shell。"
+                "每个模块步骤不超过 30 个，总数不超过 20 个。\n"
+                "例：「打开B站搜 {关键词} 并点第一条」应拆成 4 个模块："
+                "打开B站(openapp tv.danmaku.bili)、点搜索栏(tap 坐标)、"
+                "输入关键词(text {关键词})、点第一条(tap 坐标)；"
+                "assembly=[模块1,模块2,模块3,wait 1500,模块4]。\n"
                 "用户描述：" + spec)
             try:
                 text, _ = direct_chat([
                     {"role": "system", "content": draft_prompt},
-                    {"role": "user", "content": "按上面的规则生成技能模块 JSON。"},
+                    {"role": "user", "content": "按上面的规则生成基础模块 JSON。"},
                 ], timeout=120)
             except Exception as ex:
                 raise Bad("AI 生成失败：" + scrub(str(ex)))
@@ -6186,14 +7619,10 @@ class Handler(BaseHTTPRequestHandler):
             if st < 0 or en <= st:
                 raise Bad("AI 没有返回有效的模块草稿，请再试或手动编辑")
             try:
-                raw = json.loads(s[st:en + 1])
+                obj = json.loads(s[st:en + 1])
             except ValueError:
                 raise Bad("AI 返回的模块草稿不是合法 JSON")
-            try:
-                draft = normalize_skill(raw)
-            except Bad as ex:
-                raise Bad("AI 生成的草稿未通过安全检查：" + str(ex))
-            return self.send_json({"skill": draft})
+            return self.send_json(make_skill_drafts(obj))
         # -- full capabilities -------------------------------------------------
         if path == "/api/capabilities" and method == "GET":
             return self.send_json({"caps": read_caps(), "defaults": CAPS_DEFAULT,

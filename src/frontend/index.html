@@ -85,6 +85,11 @@ svg{display:block;flex-shrink:0}
 .navItem .tag{margin-left:auto;font-size:10px;padding:1px 6px;border-radius:8px;background:var(--selector);color:var(--label-3);font-weight:600}
 .navItem.active .tag{background:var(--brand-100);color:var(--brand-text)}
 .sessSection{margin-top:6px;border-top:1px solid var(--border-l1)}
+/* 高频会话区置顶：第一块不再画分割线 */
+.sideScroll > .sessSection:first-child{border-top:0;margin-top:2px}
+/* v133: 旧「远程设备会话」页与手机控制里的盒子直控项已合并进
+   侧边栏「系统 → 远程 Web 前端」。DOM 保留仅为兼容旧哈希/脚本。 */
+#view-boxchat,#devTabs button[data-dev="box"],#devPane-box,#boxBridgePanel{display:none !important}
 .sessItem{display:flex;align-items:center;gap:6px;min-height:30px;margin:1px 0;padding:0 8px;border-radius:8px;cursor:pointer;color:var(--label-2);font-size:12px}
 .sessItem:hover{background:var(--hover)}
 .sessItem.active{background:var(--hover);color:var(--label-1)}
@@ -185,6 +190,17 @@ svg{display:block;flex-shrink:0}
 .msgOp:disabled{opacity:.4;cursor:not-allowed}
 .msgOp.danger:hover{color:var(--err)}
 .msgOp.shareFlash .ic{color:var(--brand)}
+/* v139: per-turn hit rate shown right after the lightning icon. */
+.turnHit{display:inline-flex;align-items:center;height:26px;padding:0 5px 0 2px;
+  font-family:var(--mono);font-size:10.5px;color:var(--brand-text);opacity:.5;white-space:nowrap}
+.msg:hover .turnHit,.msg:focus-within .turnHit{opacity:1}
+/* v138: per-turn token popup, opened from the small icon after 收藏. */
+.usageStatGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.usageStatBox{padding:12px 13px;border:1px solid var(--border-l2);border-radius:10px;background:var(--bg)}
+.usageStatBox h4{margin:0 0 8px;font-size:12px;color:var(--label-3);font-weight:700}
+.usageStatLine{display:flex;justify-content:space-between;gap:10px;padding:3px 0;font-size:12.5px}
+.usageStatLine b{font-family:var(--mono);color:var(--label-1)}
+.usageStatLine.hi b{color:var(--brand-text)}
 /* Inline edit of a user message (DeepSeek-style). The bubble is replaced by
    an editable box with 取消 / 发送 actions; sending truncates this turn and
    everything after it, then re-sends the edited text. */
@@ -271,18 +287,29 @@ svg{display:block;flex-shrink:0}
   font-size:15px;line-height:23px;padding:14px 16px 0 18px;overflow-y:auto}
 .composer .ta::placeholder{color:var(--caption)}
 .composer .row{display:flex;align-items:center;gap:8px;padding:8px 12px 11px}
-.modeBar{display:flex;align-items:center;gap:8px;padding:8px 12px 2px;flex-wrap:wrap}
-/* Keep the token/review chip on the SAME line as the "工作模式" label so it
-   does not steal a full row from the conversation on narrow phone screens. */
-.modeHead{display:flex;align-items:center;gap:8px;width:100%;min-height:16px}
-.modeLabel{font-size:11px;font-weight:600;color:var(--label-3);white-space:nowrap}
+/* v138: the four work modes live in one top-bar button instead of a full
+   composer row. The prompts page keeps its .modeSeg editor. */
 .modeSeg{display:inline-flex;gap:2px;padding:2px;border-radius:9px;background:var(--selector)}
 .modeSeg button{border:none;background:transparent;color:var(--label-2);font-size:11.5px;font-weight:600;
   padding:4px 9px;border-radius:7px;cursor:pointer;white-space:nowrap}
 .modeSeg button.on{background:var(--brand);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.15)}
 .modeSeg button:hover:not(.on){background:var(--hover)}
-.usageChip{margin-left:auto;font-size:10.5px;font-family:var(--mono);color:var(--brand-text);
-  background:var(--brand-50);padding:3px 8px;border-radius:8px;cursor:pointer;white-space:nowrap}
+.modeBtn{display:flex;align-items:center;gap:4px;height:32px;padding:0 10px;flex-shrink:0;
+  border:1px solid var(--border-l2);border-radius:16px;background:var(--selector);
+  color:var(--label-1);font-size:12px;font-weight:600;cursor:pointer}
+.modeBtn .ic{width:14px;height:14px;color:var(--brand-text)}
+.modeBtn:hover{background:var(--hover)}
+.modeMenu{position:absolute;top:calc(var(--top-h) + env(safe-area-inset-top, 0px) + 2px);right:14px;
+  z-index:70;min-width:216px;max-width:calc(100vw - 28px);padding:6px;
+  border:1px solid var(--border-l2);border-radius:12px;background:var(--layer2);box-shadow:var(--shadow-lv3)}
+.modeMenu[hidden]{display:none}
+.modeMenu button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;
+  padding:8px 10px;border:none;border-radius:8px;background:transparent;color:var(--label-1);
+  text-align:left;cursor:pointer}
+.modeMenu button:hover{background:var(--hover)}
+.modeMenu button.on{background:var(--brand-50)}
+.modeMenu b{font-size:12.5px;font-weight:700;color:var(--brand-text)}
+.modeMenu small{font-size:11px;color:var(--label-3);line-height:1.4}
 /* Live run meter: makes token/step consumption visible during a run so the
    user can hit stop before an agentic loop burns a fortune. */
 .runMeter{display:none;align-items:center;gap:8px;font-size:10.5px;font-family:var(--mono);
@@ -338,7 +365,6 @@ svg{display:block;flex-shrink:0}
 .sendBtn:hover:not(:disabled){background:var(--brand-hover)}
 .sendBtn:disabled{opacity:.4;cursor:not-allowed}
 .sendBtn .ic{width:17px;height:17px}
-.caveat{text-align:center;font-size:11px;color:var(--caption);padding:6px 0 0;user-select:none}
 
 /* ---------- tool pages ---------- */
 .toolPage{flex:1;min-height:0;overflow-y:auto;padding:22px 26px 40px;scrollbar-color:var(--scroll) transparent}
@@ -486,6 +512,17 @@ svg{display:block;flex-shrink:0}
 .phoneAct input{flex:1;min-width:140px;padding:6px 9px;border:1px solid var(--border-l2);border-radius:8px;background:var(--layer2);color:var(--label-1);font-size:12px}
 .phoneAct button{padding:5px 12px;border:1px solid var(--border-l2);border-radius:8px;background:var(--brand-50);color:var(--brand-text);font-size:12px;font-weight:700}
 .phoneOut{margin-top:10px;padding:11px 13px;min-height:54px;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-all;border:1px solid var(--border-l2);border-radius:10px;background:var(--layer2);font-family:var(--mono);font-size:11.5px;line-height:1.6;color:var(--label-2)}
+/* v129 dual-device tabs */
+.devTabs{display:flex;gap:6px;padding:5px;border:1px solid var(--border-l1);border-radius:12px;background:var(--layer2);margin-bottom:16px}
+.devTabs button{flex:1;padding:10px;border:0;border-radius:9px;background:transparent;color:var(--label-2);font-size:13px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px}
+.devTabs button.on{background:var(--brand);color:#fff}
+.devTabs button .tag{font-size:10px;padding:1px 6px;border-radius:20px;background:rgba(128,128,128,.22);font-weight:600}
+.devPane{display:none}
+.devPane.on{display:block}
+.boxActGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;margin-top:8px}
+.boxActGrid button{padding:9px 6px;border:1px solid var(--border-l2);border-radius:9px;background:var(--brand-50);color:var(--brand-text);font-size:12px;font-weight:700;cursor:pointer}
+.boxCmd{width:100%;padding:10px 12px;border:1px solid var(--border-l2);border-radius:9px;background:var(--layer2);color:var(--label-1);font-family:var(--mono);font-size:12px}
+.boxShot{max-width:100%;max-height:420px;border:1px solid var(--border-l1);border-radius:10px;margin-top:10px;display:none}
 /* module DIY */
 #view-skills textarea{width:100%;min-height:84px;margin-top:8px;padding:10px 12px;border:1px solid var(--border-l2);border-radius:9px;background:var(--layer2);color:var(--label-1);font-size:12.5px;line-height:1.6;resize:vertical;outline:none}
 .skSteps{display:flex;flex-direction:column;gap:7px;margin:10px 0}
@@ -493,6 +530,11 @@ svg{display:block;flex-shrink:0}
 .skStep .skNum{font-family:var(--mono);font-size:11px;color:var(--label-3);min-width:18px}
 .skStep select,.skStep input{padding:6px 8px;border:1px solid var(--border-l2);border-radius:8px;background:var(--layer2);color:var(--label-1);font-size:12px}
 .skStep select{min-width:110px}
+.skStep select.skType{min-width:88px;font-weight:600;color:var(--brand-text)}
+.skStep .skWait{min-width:96px;max-width:110px}
+.skPlanRow{padding:5px 9px;margin:3px 0;border-left:2px solid var(--border-l2);font-family:var(--mono);font-size:11.5px;line-height:1.6}
+.skPlanRow .pk{color:var(--label-3)}
+.skPlanRow.wait{border-left-color:var(--status-warning)}
 .skStep .skArg{flex:1;min-width:150px}
 .skStep .skLabel{min-width:120px;max-width:180px}
 .skStep .skDel{padding:5px 9px;border:1px solid var(--border-l2);border-radius:8px;background:none;color:var(--label-3);cursor:pointer}
@@ -644,9 +686,133 @@ svg{display:block;flex-shrink:0}
   .topbar .tbSession{display:none}
   .msgOps{opacity:1}                 /* touch screens have no hover */
   .msgOp{width:34px;height:34px}     /* comfortable touch target */
+  .bxBar{gap:5px}
+  .bxBar .bxBtn{flex:1 0 auto}
+  .bxHead{padding:10px 12px}
+  .bxTool{padding:8px 12px}
   .msgOp .ic{width:17px;height:17px}
   .toast{max-width:92vw;bottom:calc(16px + env(safe-area-inset-bottom))}
 }
+
+/* ============================================================
+   v130 — Remote Device Session (BoxAgent UI, AI runs on the box)
+   Fresh tokens only; no existing rule above is modified.
+   ============================================================ */
+.newRemote{display:flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;
+  width:calc(100% - 20px);height:36px;margin:6px 10px 2px;border:1px dashed var(--brand-300);
+  border-radius:10px;background:transparent;color:var(--brand-text);font-size:12.5px;font-weight:600}
+.newRemote:hover{background:var(--brand-50)}
+.newRemote .ic{width:15px;height:15px}
+.navItem.remoteActive{background:var(--warn-soft);color:var(--warn)}
+#view-boxchat{background:var(--bg)}
+.bxWrap{flex:1;min-height:0;display:flex;flex-direction:column}
+.bxHead{flex-shrink:0;display:flex;align-items:center;gap:8px;padding:10px 20px;
+  border-bottom:1px solid var(--border-l1);background:var(--layer2)}
+.bxHead .bxTitle{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px}
+.bxHead .bxTitle .ic{width:18px;height:18px;color:var(--warn)}
+.bxHead .bxSid{font-family:var(--mono);font-size:11px;color:var(--label-3)}
+.bxSpacer{flex:1}
+.bxDot{width:8px;height:8px;border-radius:50%;background:var(--caption);flex-shrink:0}
+.bxDot.on{background:var(--ok)}
+.bxDot.bad{background:var(--err)}
+.bxStat{font-size:11.5px;color:var(--label-2);white-space:nowrap}
+.bxBtn{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:1px solid var(--border-l2);
+  border-radius:8px;background:var(--layer2);color:var(--label-2);font-size:12px;font-weight:600;white-space:nowrap}
+.bxBtn:hover{background:var(--hover)}
+.bxBtn .ic{width:14px;height:14px}
+.bxBtn.armed{background:var(--ok);border-color:var(--ok);color:#fff}
+.bxBtn.danger{color:var(--err);border-color:var(--err)}
+.bxFeed{flex:1;min-height:0;overflow-y:auto;padding:16px 20px 8px;scrollbar-color:var(--scroll) transparent}
+.bxFeedInner{max-width:var(--maxw);margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.bxIntro{border:1px dashed var(--border-l2);border-radius:12px;padding:12px 14px;color:var(--label-2);font-size:12.5px;line-height:1.7}
+.bxIntro b{color:var(--label-1)}
+.bxRow{display:flex;flex-direction:column;max-width:92%}
+.bxRow.user{align-self:flex-end;align-items:flex-end}
+.bxRow.ai{align-self:flex-start;align-items:flex-start}
+.bxBubble{padding:9px 13px;border-radius:14px;font-size:13.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.bxRow.user .bxBubble{background:var(--brand);color:#fff;border-bottom-right-radius:4px}
+.bxRow.ai .bxBubble{background:var(--layer2);border-bottom-left-radius:4px}
+.bxStep{width:100%;border:1px solid var(--border-l1);border-radius:9px;padding:7px 10px;font-size:12px;line-height:1.6;
+  background:var(--code-bg);color:var(--label-2)}
+.bxStep .bxK{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.5px;color:var(--brand-text);margin-right:6px}
+.bxStep.cmd{font-family:var(--mono);border-left:3px solid var(--brand)}
+.bxStep.result{font-family:var(--mono);color:var(--label-2);white-space:pre-wrap;max-height:260px;overflow:auto}
+.bxStep.think{color:var(--label-3);font-style:italic}
+.bxStep.note{color:var(--warn);background:var(--warn-soft)}
+.bxStep.error{color:var(--err);background:var(--err-soft)}
+.bxCompose{flex-shrink:0;padding:10px 20px calc(10px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--border-l1);background:var(--bg)}
+.bxComposeInner{max-width:var(--maxw);margin:0 auto}
+.bxTools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.bxToolBtn{height:28px;padding:0 9px;border:1px solid var(--border-l2);border-radius:7px;background:var(--layer2);
+  color:var(--label-2);font-size:11.5px}
+.bxToolBtn:hover{background:var(--hover);color:var(--brand-text)}
+.bxInputRow{display:flex;gap:8px;align-items:flex-end}
+.bxInputRow textarea{flex:1;min-height:42px;max-height:120px;resize:none;padding:11px 12px;border:1px solid var(--border-l2);
+  border-radius:10px;background:var(--input);color:var(--label-1);font-size:14px;line-height:1.5}
+.bxSend{height:42px;min-width:56px;padding:0 14px;border:none;border-radius:10px;background:var(--brand);color:#fff;font-weight:700}
+.bxSend:disabled{opacity:.5}
+.bxStop{height:42px;min-width:56px;padding:0 14px;border:1px solid var(--err);border-radius:10px;background:var(--err-soft);color:var(--err);font-weight:700}
+.bxHint{font-size:11px;color:var(--caption);margin-top:6px;text-align:center}
+.bxShot{max-width:100%;max-height:320px;border-radius:10px;border:1px solid var(--border-l2);align-self:center}
+.bxModal{max-width:520px}
+.bxField{margin:10px 0}
+.bxField label{display:block;font-size:12px;color:var(--label-2);margin-bottom:4px}
+.bxField input{width:100%;height:38px;padding:0 10px;border:1px solid var(--border-l2);border-radius:8px;
+  background:var(--input);color:var(--label-1);font-size:13px}
+.bxPing{font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
+.modalMask{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(0,0,0,.45)}
+.modalMask.show{display:flex}
+.modalMask .modal{width:100%;max-width:520px;max-height:84vh;overflow-y:auto;border-radius:14px;background:var(--layer2);box-shadow:var(--shadow-lv3)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--border-l1);font-size:14px;font-weight:700}
+.modal-body{padding:12px 16px}
+.modal-foot{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--border-l1)}
+.modalMask .modalHead{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--border-l1);font-size:14px;font-weight:700}
+.modalMask .modalBody{padding:12px 16px}
+.modalMask .modalFoot{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--border-l1)}
+
+/* ============================================================
+   v131 — Remote Web Console: the box hosts its own UI, this view
+   is only a framed window. No Codex-CLI / cache bytes are touched.
+   ============================================================ */
+.newRemoteWeb{display:flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;
+  width:calc(100% - 20px);height:36px;margin:2px 10px 4px;border:1px solid var(--brand-300);
+  border-radius:10px;background:var(--layer2);color:var(--brand-text);
+  font-size:12.5px;font-weight:700}
+.newRemoteWeb:hover{background:var(--brand-300);color:#fff}
+#view-boxweb{background:var(--bg);flex-direction:column}
+.bwWrap{flex:1;min-height:0;display:flex;flex-direction:column}
+.bwHead{flex-shrink:0;display:flex;align-items:center;gap:8px;padding:8px 14px;
+  border-bottom:1px solid var(--border-l1);background:var(--layer1,var(--bg))}
+.bwTitle{display:flex;align-items:center;gap:7px;font-weight:700;font-size:13.5px;white-space:nowrap}
+.bwTitle .ic{width:17px;height:17px;color:var(--brand-text)}
+.bwUrl{flex:1;min-width:0;font-family:var(--mono);font-size:11px;color:var(--label-3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bwBtn{height:30px;padding:0 10px;border:1px solid var(--border-l2);border-radius:8px;
+  background:var(--layer2);color:var(--label-1);font-size:12px;white-space:nowrap}
+.bwBtn:hover{background:var(--hover)}
+.bwBtn .ic{width:13px;height:13px;vertical-align:-2px}
+.bwFrameWrap{flex:1;min-height:0;position:relative;background:var(--bg)}
+.bwFrame{width:100%;height:100%;border:0;background:var(--bg);display:block}
+.bwBlank{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:12px;text-align:center;padding:28px;color:var(--label-2)}
+.bwBlank h3{margin:0;font-size:16px;color:var(--label-1)}
+.bwBlank p{margin:0;max-width:420px;font-size:12.5px;line-height:1.7}
+.bwBlank code{font-family:var(--mono);font-size:11.5px;background:var(--layer2);padding:2px 6px;border-radius:5px}
+.bwBlank button{height:38px;padding:0 18px;border:1px solid var(--brand-300);border-radius:9px;
+  background:var(--brand-text);color:#fff;font-size:13px;font-weight:600}
+/* v140: candidate address list on the connection page */
+.bwCands{display:flex;flex-direction:column;gap:6px;width:100%;max-width:420px;margin-top:4px}
+.bwCand{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border-l2);
+  border-radius:9px;background:var(--layer2);font-family:var(--mono);font-size:11.5px;text-align:left}
+.bwCand .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--label-3)}
+.bwCand.ok .dot{background:#22a06b}
+.bwCand.bad .dot{background:#d9534f}
+.bwCand .u{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bwCand .tag{font-size:10px;color:var(--label-3);font-family:inherit}
+.bwCand.ok .tag{color:#22a06b}
+.bwCand.bad .tag{color:#d9534f}
+.bwHintLine{font-size:11px;color:var(--label-3);line-height:1.6;text-align:center}
 </style>
 </head>
 <body>
@@ -678,6 +844,7 @@ svg{display:block;flex-shrink:0}
 <symbol id="i-apk" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7Z"/><path d="m3 7 9 5 9-5M12 12v10"/></symbol>
 <symbol id="i-prompt" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h11"/><path d="m16 18 2 2 4-4"/></symbol>
 <symbol id="i-sessions" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="16" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></symbol>
+<symbol id="i-tv" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="12.5" rx="2"/><path d="M8 21h8M12 17.5V21"/></symbol>
 <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/></symbol>
 <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></symbol>
 <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></symbol>
@@ -688,6 +855,7 @@ svg{display:block;flex-shrink:0}
 <symbol id="i-regen" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 4v7h-7"/></symbol>
 <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/></symbol>
 <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2.5 2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9Z"/></symbol>
+<symbol id="i-token" viewBox="0 0 24 24"><path d="M13 2 5 13h6l-1 9 9-12h-6l1-8Z"/></symbol>
 </defs></svg>
 
 <div class="frame">
@@ -699,6 +867,9 @@ svg{display:block;flex-shrink:0}
     </div>
     <button class="newChat" id="btnNew"><svg class="ic"><use href="#i-plus"/></svg>新建会话</button>
     <div class="sideScroll">
+      <!-- 高频会话区置顶 -->
+      <div class="sessSection"><div class="navLabel">置顶会话 <span id="pinCount"></span></div><div id="pinList"></div></div>
+      <div class="sessSection"><div class="navLabel">最近会话</div><div id="sessList"></div></div>
       <div class="navGroup"><div class="navLabel">工作区</div>
         <button class="navItem active" data-tool="chat"><svg class="ic"><use href="#i-logo"/></svg>对话</button>
         <button class="navItem" data-tool="term"><svg class="ic"><use href="#i-terminal"/></svg>终端<span class="tag">原生</span></button>
@@ -717,10 +888,10 @@ svg{display:block;flex-shrink:0}
         <button class="navItem" data-tool="sessions"><svg class="ic"><use href="#i-sessions"/></svg>会话管理</button>
         <button class="navItem" data-tool="review"><svg class="ic"><use href="#i-file"/></svg>会话历史审查<span class="tag">审计</span></button>
         <button class="navItem" data-tool="settings"><svg class="ic"><use href="#i-settings"/></svg>设置</button>
+        <button class="navItem" id="themeToggle" title="切换浅色 / 深色 / 跟随系统"><svg class="ic"><use href="#i-moon"/></svg><span id="themeToggleLabel">夜间模式</span><span class="tag">外观</span></button>
         <button class="navItem" data-tool="guide"><svg class="ic"><use href="#i-guide"/></svg>使用说明</button>
+        <button class="navItem" id="btnExitWeb" title="退出 Web 界面，回到原生控制台选择终端"><svg class="ic"><use href="#i-menu"/></svg>退出到控制台<span class="tag">原生</span></button>
       </div>
-      <div class="sessSection"><div class="navLabel">置顶会话 <span id="pinCount"></span></div><div id="pinList"></div></div>
-      <div class="sessSection"><div class="navLabel">最近会话</div><div id="sessList"></div></div>
     </div>
     <div class="sideFoot">
       <div class="statusRow"><i class="dot" id="statusDot"></i><span id="statusText">连接中…</span></div>
@@ -740,9 +911,10 @@ svg{display:block;flex-shrink:0}
       <div class="tbSession" id="tbSession">—</div>
       <div class="tbSpacer"></div>
       <button class="iconBtn" id="searchBtn" title="全局搜索会话（Ctrl/⌘ + K）"><svg class="ic"><use href="#i-search"/></svg></button>
-      <button class="iconBtn" id="themeBtn" title="切换主题"><svg class="ic"><use href="#i-moon"/></svg></button>
+      <button class="modeBtn" id="modeBtn" title="切换工作模式"><svg class="ic"><use href="#i-logo"/></svg><span>模式</span></button>
       <button class="iconBtn menuOnly" id="mobileNew" title="新建会话"><svg class="ic"><use href="#i-plus"/></svg></button>
     </header>
+    <div class="modeMenu" id="modeMenu" hidden></div>
 
     <div class="stage">
       <!-- CHAT -->
@@ -758,18 +930,6 @@ svg{display:block;flex-shrink:0}
         <div class="composerWrap">
           <div class="apiBanner" id="apiBanner" style="display:none"></div>
           <div class="composer">
-            <div class="modeBar" id="modeBar">
-              <div class="modeHead">
-                <span class="modeLabel">工作模式</span>
-                <span class="usageChip" id="usageChip" title="点击查看本会话用量明细">—</span>
-              </div>
-              <div class="modeSeg" id="modeSeg">
-                <button data-mode="full">全能</button>
-                <button data-mode="chat">纯对话</button>
-                <button data-mode="device">手机控制</button>
-                <button data-mode="custom">自定义</button>
-              </div>
-            </div>
             <div class="attachTray" id="attachTray"></div>
             <textarea class="ta" id="prompt" rows="1" placeholder="发消息…" title="Enter 发送，Shift+Enter 换行"></textarea>
             <div class="row">
@@ -787,7 +947,74 @@ svg{display:block;flex-shrink:0}
               <button class="sendBtn" id="btnStop" title="停止" style="display:none"><svg class="ic"><use href="#i-stop"/></svg></button>
             </div>
           </div>
-          <div class="caveat">内容由 AI 生成，请仔细甄别 · 所有数据保存在本机 · <span id="modeCaption">全能模式</span></div>
+        </div>
+      </section>
+
+      <!-- REMOTE DEVICE SESSION (BoxAgent UI; AI engine runs on the box) -->
+      <section class="view" id="view-boxchat">
+        <div class="bxWrap">
+          <div class="bxHead">
+            <div class="bxTitle"><svg class="ic"><use href="#i-tv"/></svg>远程设备会话</div>
+            <span class="bxSid" id="bxSid">—</span>
+            <div class="bxSpacer"></div>
+            <i class="bxDot" id="bxDot" title="盒子桥接连接状态"></i>
+            <span class="bxStat" id="bxStat">未连接</span>
+            <button class="bxBtn" id="bxArmBtn" title="开启后盒子上的 AI 才真正以 root 执行命令"><svg class="ic"><use href="#i-shield"/></svg><span id="bxArmTxt">root 关</span></button>
+            <button class="bxBtn" id="bxClearBtn" title="清空本会话对话与命令记录"><svg class="ic"><use href="#i-regen"/></svg>清屏</button>
+            <button class="bxBtn" id="bxSetupBtn" title="桥接设置"><svg class="ic"><use href="#i-settings"/></svg>设置</button>
+          </div>
+          <div class="bxFeed" id="bxFeed">
+            <div class="bxFeedInner" id="bxFeedInner">
+              <div class="bxIntro" id="bxIntro">
+                这里是<b>电视盒子</b>的独立会话。AI 引擎直接跑在盒子上（root 上下文），命令行由盒子的 RootShell 执行，
+                因此不存在"分不清手机还是盒子"的问题。手机只负责显示和输入。<br>
+                输入需求即可，例如：<code>列出已安装应用</code>、<code>把 DNS 改成 223.5.5.5</code>。
+                下方快捷按钮可直接控制盒子界面（点按 / 滑动 / 截图等），不经过 AI。
+              </div>
+            </div>
+          </div>
+          <div class="bxCompose">
+            <div class="bxComposeInner">
+              <div class="bxTools">
+                <button class="bxToolBtn" data-bxact="tap">点按</button>
+                <button class="bxToolBtn" data-bxact="swipe">滑动</button>
+                <button class="bxToolBtn" data-bxact="text">输入文字</button>
+                <button class="bxToolBtn" data-bxact="key">按键</button>
+                <button class="bxToolBtn" data-bxact="home">HOME</button>
+                <button class="bxToolBtn" data-bxact="back">返回</button>
+                <button class="bxToolBtn" data-bxact="openapp">打开应用</button>
+                <button class="bxToolBtn" data-bxact="screenshot">截图</button>
+              </div>
+              <div class="bxInputRow">
+                <textarea id="bxInput" rows="1" placeholder="对电视盒子说…（Enter 发送）"></textarea>
+                <button class="bxSend" id="bxSend" title="发送">发送</button>
+                <button class="bxStop" id="bxStop" title="停止" style="display:none">停止</button>
+              </div>
+              <div class="bxHint" id="bxHint">桥接地址在「设置」里配置（盒子 BoxAgent → 远程设备桥），ZeroTier 网络需已打通</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- REMOTE WEB CONSOLE (v131): the box hosts the UI + all APIs -->
+      <section class="view" id="view-boxweb">
+        <div class="bwWrap">
+          <div class="bwHead">
+            <div class="bwTitle"><svg class="ic"><use href="#i-tv"/></svg>远程 Web 前端</div>
+            <span class="bwUrl" id="bwUrl">未连接</span>
+            <button class="bwBtn" id="bwRefresh" title="重新加载盒子页面"><svg class="ic"><use href="#i-refresh"/></svg>刷新</button>
+            <button class="bwBtn" id="bwSetup" title="配置盒子地址与密钥"><svg class="ic"><use href="#i-settings"/></svg>设置</button>
+          </div>
+          <div class="bwFrameWrap">
+            <iframe class="bwFrame" id="bwFrame" title="远程 Web 前端" referrerpolicy="no-referrer"></iframe>
+            <div class="bwBlank" id="bwBlank">
+              <h3>把电视盒搬进这块屏幕</h3>
+              <p>这是唯一的远程入口：加载<b>盒子自己托管</b>的 Web 前端。AI 引擎、root 命令、UI 动作全在盒子里运行，手机只负责显示。可填<b>多个地址</b>（ZeroTier、家里 WiFi、热点各一条），进入时自动探测当前网络能连通的那条——换网络不用再改。</p>
+              <div class="bwCands" id="bwCands"></div>
+              <p class="bwHintLine">设置里可增删地址与共享密钥 · 盒子需 <code>BoxAgent v135+</code> 并开启远程桥</p>
+              <button id="bwConnect">测试并进入盒子</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -858,7 +1085,7 @@ svg{display:block;flex-shrink:0}
           <h2>APK 工具</h2><p>围绕 APK 的构建、签名、反编译与静态分析工作台。工具链可在 guest 内现场探测、按需安装，复杂分析交给 Codex。</p>
           <div class="badges"><span class="badge ok">终端直连已就绪</span><span class="badge exp">工具离线可装</span></div>
         </div></div>
-        <div class="panel"><h3>工具链环境</h3><p>探测 Java / apktool / jadx，<b>缺失项默认勾选</b>。<code>apktool</code> 与 <code>jadx</code> 不在 Alpine 仓库，其官方 jar <b>已内置在 APK 内</b>（<code>/codexweb/tools</code>），安装时直接复制并生成启动脚本，<b>无需联网</b>；Java 由 Alpine 仓库安装。（aapt / apksigner 在本仓库不存在，已移除。）</p>
+        <div class="panel"><h3>工具链环境</h3><p>探测 Java / apktool / jadx，<b>缺失项默认勾选</b>。为减小安装包体积，<code>apktool.jar</code>（15 MB）与 <code>jadx.jar</code>（77 MB）<b>不再内置</b>，改为<b>可选外挂</b>：把两个 jar 放到手机 <code>/sdcard/CodexWeb/tools/</code>，重启 CodexWeb 后会自动加载并离线安装，<b>无需联网</b>；Java 仍由 Alpine 仓库安装。没有外挂时相关项会显示缺失并给出提示。（aapt / apksigner 在本仓库不存在，已移除。）</p>
           <div class="toolList" id="apkList"><div class="hint">尚未探测。点「探测环境」查看 guest 内的工具状态。</div></div>
           <div class="rowBtns"><button class="btn" id="apkProbe">探测环境</button><button class="btn primary" id="apkInstallSel">安装勾选</button><button class="btn danger" id="apkUninstallSel">卸载勾选</button><button class="btn" id="apkOpenTerm">打开终端</button></div>
           <div class="toolStatus" id="apkStatus"></div>
@@ -875,36 +1102,62 @@ svg{display:block;flex-shrink:0}
       <!-- SKILLS / MODULE DIY -->
       <section class="view" id="view-skills"><div class="toolPage"><div class="toolInner">
         <div class="toolHero"><div class="hicon"><svg class="ic"><use href="#i-prompt"/></svg></div><div>
-          <h2>模块 DIY · 自制手机技能</h2><p>把常用的单步/多步手机操作（如"打开B站搜歌"）做成一个可复用的<b>技能模块</b>。用自然语言让 AI 生成草稿，检查后保存。保存后，在对话里切换到「手机控制」模式，AI 只会从这些模块里挑选、填参、按白名单确定性执行——<b>不再自由操控手机、不截图、不做视觉试探</b>。</p>
-          <div class="badges"><span class="badge ok">白名单动作</span><span class="badge exp">一次编排 · 低 Token</span><span class="badge">用户可控</span></div>
+          <h2>模块 DIY · 基础单元模块</h2><p>这里只保存<b>基础单元模块</b>：每个模块是一小段可复用的白名单动作（如「点搜索栏」「输入关键词」）。坐标点击/滑动模块必须指定<b>所属流程</b>和<b>前置依赖</b>，不会被随便用在别的场景。即使你一句话描述整条流程，AI 也会拆成多个模块分别保存；<b>流程本身不保存</b>，在对话的「手机控制」模式里由 AI 每次现场挑选模块、按需插入等待来组装。测试时也会先让 AI <b>按依赖组装流程</b>（例如测「B站直接搜索」前先启动B站），失败还能<b>带日志一键让 AI 修复</b>。</p>
+          <div class="badges"><span class="badge ok">原子模块</span><span class="badge exp">可测试 · 低 Token</span><span class="badge">现场组装</span><span class="badge">流程依赖校验</span></div>
         </div></div>
         <div class="panel"><h3>① 用自然语言生成草稿</h3>
-          <p>描述这个模块要做什么。需要用户输入的值写成 <code>{参数名}</code>（中文如 <code>{关键词}</code> 完全合法），AI 会在生成时自动识别。<b>应用内搜索</b>请用「appsearch」能力：一步直达 B站/抖音/淘宝等 App 的搜索页，不用猜坐标、也不用裸 <code>am</code> 命令。</p>
-          <textarea id="skSpec" spellcheck="false" placeholder="例如：打开哔哩哔哩，直接搜索 {关键词}。把要搜的歌名做成参数 {关键词}。"></textarea>
+          <p>可以只描述一个动作，也可以描述整条流程（例如「打开B站→点搜索栏→输入关键词→等结果页→点第一条」）；后者会拆成多个<b>基础模块草稿</b>，等待只作为组装建议，不写进模块。需要用户输入的值写成 <code>{参数名}</code>（中文如 <code>{关键词}</code> 完全合法）。<b>应用内搜索</b>请用「appsearch」能力：一步直达 B站/抖音/淘宝等 App 的搜索页，不用猜坐标、也不用裸 <code>am</code> 命令。</p>
+          <textarea id="skSpec" spellcheck="false" placeholder="例如：打开B站搜 {关键词} 并点第一条；或只描述一个动作，如：点搜索栏"></textarea>
           <div class="rowBtns" id="skExamples" style="margin-top:8px"></div>
           <div class="rowBtns"><button class="btn primary" id="skDraft">让 AI 生成草稿</button><span class="hint" id="skDraftHint"></span></div>
+          <div id="skDraftList" style="margin-top:10px"></div>
+          <div class="rowBtns" id="skDraftBtns" style="display:none;margin-top:8px"><button class="btn primary" id="skDraftSaveAll">保存全部草稿</button><span class="hint">逐个检查后再保存；草稿不会自动生效。</span></div>
         </div>
         <div class="panel"><h3>② 编辑模块</h3>
-          <p>名称与说明会展示给编排器用于匹配；参数由步骤中的 <code>{占位符}</code> 自动推导。</p>
+          <p>名称与说明会展示给编排器用于匹配；参数由步骤中的 <code>{占位符}</code> 自动推导。模块只保存动作步骤；<b>等待不写在这里</b>，由对话里的流程编排在模块之间现场插入。</p>
           <input class="field" id="skName" placeholder="模块名称，如：打开B站搜歌">
           <input class="field" id="skDesc" placeholder="用途说明，如：打开B站并搜索指定关键词，关键词为 {关键词}">
+          <input class="field" id="skScope" placeholder="所属流程（坐标点击/滑动必填），如：bili-search；填了即表示本模块执行后建立该流程">
+          <input class="field" id="skRequires" placeholder="前置流程，多个用逗号分隔，如：bili（表示要先启动B站/进入搜索页）">
+          <div class="hint" style="margin:4px 0 8px">坐标类模块不是通用的：必须指定「所属流程」，并声明它依赖的前置流程；编排时会检查顺序，缺前置会直接拒绝。</div>
           <div class="skSteps" id="skSteps"></div>
-          <div class="rowBtns"><button class="btn" id="skAddStep"><svg class="ic" style="display:inline;width:14px;height:14px;vertical-align:-2px"><use href="#i-plus"/></svg>添加步骤</button><button class="btn primary" id="skSave">保存模块</button><button class="btn" id="skReset">清空</button></div>
+          <div class="rowBtns"><button class="btn" id="skAddStep"><svg class="ic" style="display:inline;width:14px;height:14px;vertical-align:-2px"><use href="#i-plus"/></svg>添加步骤</button><button class="btn primary" id="skSave">保存模块</button><button class="btn" id="skTest">测试这个模块</button><button class="btn" id="skReset">清空</button></div>
           <div class="hint" id="skEditHint" style="margin-top:8px"></div>
+          <div id="skTestBox" style="display:none;margin-top:12px;border:1px solid var(--border-l2);border-radius:10px;padding:11px 13px;background:var(--layer2)">
+            <div class="hint" style="margin-bottom:8px">单独测一个模块没有意义（例如「B站直接搜索」要先启动B站）。先点<b>AI 组装测试流程</b>，让 AI 按模块依赖补齐前置模块和等待，再<b>展开预览</b>或<b>真机运行</b>整条流程。</div>
+            <div class="rowBtns" style="align-items:center"><input class="field" id="skTestGoal" style="flex:1" placeholder="测试目标（可选），如：测试B站直接搜索能否搜到周杰伦"><button class="btn primary" id="skTestPlan">AI 组装测试流程</button></div>
+            <div id="skTestParams" style="margin-top:8px"></div>
+            <div id="skFlowBox" style="display:none;margin-top:10px;border:1px dashed var(--border-l2);border-radius:8px;padding:9px 11px">
+              <div class="hint" id="skFlowSummary" style="margin-bottom:8px"></div>
+              <div id="skFlowParams"></div>
+            </div>
+            <div class="rowBtns" style="margin-top:8px"><button class="btn" id="skTestDry">展开预览</button><button class="btn danger" id="skTestLive">真机运行</button><button class="btn" id="skRepair">带日志让 AI 修复</button><button class="btn" id="skCopyLog">复制日志</button><button class="btn" id="skTestStop">停止</button></div>
+            <pre class="phoneOut" id="skTestOut" style="max-height:260px;margin-top:8px">（尚无测试输出）</pre>
+            <div id="skRepairBox" style="display:none;margin-top:10px;border-top:1px solid var(--border-l1);padding-top:10px">
+              <div class="hint" id="skRepairNote"></div>
+              <pre class="phoneOut" id="skRepairOut" style="max-height:220px"></pre>
+              <div class="rowBtns"><button class="btn primary" id="skRepairApply">载入编辑区</button><span class="hint">载入后检查再保存；不会自动覆盖已保存模块。</span></div>
+            </div>
+          </div>
         </div>
         <div class="panel"><h3>③ 我的技能模块</h3>
           <p>只有<b>已启用</b>的模块才会出现在「手机控制」模式的编排清单里。可随时停用或删除。</p>
           <div class="skList" id="skList"><div class="hint">加载中…</div></div>
         </div>
-        <div class="note warn">安全边界：模块步骤只能是白名单动作（点击/滑动/输入/按键/打开应用/开关等），不能写裸 shell；编排器只能引用已保存模块的 id，无法临时拼出新动作。执行前会先展示编排好的流程，运行中可随时点停止。</div>
+        <div class="note warn">安全边界：模块步骤只能是白名单动作（点击/滑动/输入/按键/打开应用/开关等），不能写裸 shell；流程编排只能引用已保存的基础模块 id，并在模块之间现场插入等待，无法临时拼出新动作。执行前会先展示编排好的流程，运行中可随时点停止。</div>
       </div></div></section>
 
       <!-- PHONE CONTROL -->
       <section class="view" id="view-phone"><div class="toolPage"><div class="toolInner">
         <div class="toolHero"><div class="hicon"><svg class="ic"><use href="#i-terminal"/></svg></div><div>
-          <h2>手机控制</h2><p>通过 Shizuku 以 shell 权限控制本机，用于<b>手动执行单个动作与调试授权</b>。AI 已不再直接控制手机：想让 AI 帮忙，请到「模块 DIY」把操作做成技能模块，再在对话的「手机控制」模式里用自然语言调用。所有命令都是白名单动作，网页无法透传裸 shell；未勾选的能力不会出现按钮。</p>
-          <div class="badges"><span class="badge ok">无需 root</span><span class="badge exp">Shizuku 授权</span><span class="badge">手动 / 调试</span></div>
+          <h2>设备控制台</h2><p>一个界面直接控制<b>两台设备</b>，目标由你选定，<b>不经过 AI、不用猜</b>。切到「本机手机」用 Shizuku 白名单动作；切到「电视盒子」用 root shell 和点击/截图（经 ZeroTier + BoxAgent）。要配置盒子连接，见手机标签页底部的「远程盒子桥接」。</p>
+          <div class="badges"><span class="badge ok">双设备</span><span class="badge exp">手动直控</span><span class="badge">不经 AI</span></div>
         </div></div>
+        <div class="devTabs" id="devTabs">
+          <button class="on" data-dev="phone"><svg class="ic"><use href="#i-terminal"/></svg>本机手机<span class="tag">Shizuku</span></button>
+          <button data-dev="box"><svg class="ic"><use href="#i-capture"/></svg>电视盒子<span class="tag" id="boxTabTag">未连接</span></button>
+        </div>
+        <div class="devPane on" id="devPane-phone">
         <div class="panel"><h3>授权状态</h3>
           <div class="toolStatus" id="phoneStatus">检测中…</div>
           <div class="rowBtns"><button class="btn" id="phoneRefresh">刷新状态</button><button class="btn" id="phoneOpen">打开 Shizuku</button><button class="btn primary" id="phoneReq">请求 Shizuku 授权</button></div>
@@ -918,7 +1171,63 @@ svg{display:block;flex-shrink:0}
           <div class="phoneActions" id="phoneActions"></div>
           <pre class="phoneOut" id="phoneOut">（尚无输出）</pre>
         </div>
+        <div class="panel" id="boxBridgePanel"><h3>远程盒子桥接（ZeroTier）</h3>
+          <p>开启后，全能模式里的 <code>cxdevice shell &lt;命令&gt;</code> 会改在<b>电视盒子</b>上以 root 执行（盒子上 BoxAgent 需开启桥接）。点击/滑动等白名单动作仍在手机本机。AI 命令不变，仅输出首行标注 <code>[engine] box-su</code>。</p>
+          <div class="rowBtns" style="align-items:center;margin-top:10px">
+            <label class="hint" style="min-width:64px">启用</label>
+            <input type="checkbox" id="boxEnabled" style="width:20px;height:20px"/>
+            <span class="badge" id="boxTarget">未连接</span>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <input id="boxUrl" class="field" placeholder="多个地址用逗号分隔：ZeroTier,WiFi,热点" style="flex:2;min-width:180px"/>
+            <input id="boxKey" class="field" type="password" placeholder="共享密钥（≥8位）" style="flex:1;min-width:140px"/>
+          </div>
+          <div class="rowBtns" style="margin-top:10px">
+            <button class="btn primary" id="boxSave">保存配置</button>
+            <button class="btn" id="boxPing">测试连接</button>
+          </div>
+          <pre class="phoneOut" id="boxOut" style="margin-top:10px">（尚无输出）</pre>
+          <p class="hint" style="margin-top:8px">共享密钥相当于盒子控制权，请勿外传。盒子端高危命令硬拦截、60 秒看门狗、进程组 kill 与 64KB 截断全部保留。停止按钮同样可中断盒子上的命令。</p>
+        </div>
         <div class="note warn">使用边界：只控制你自己的设备。点击、输入、打开应用与系统开关会真实作用于当前手机；截图保存在 <code>/sdcard/Pictures/cxweb-shot.png</code>。请确认周围环境与授权范围。</div>
+        </div><!-- /devPane-phone -->
+
+        <div class="devPane" id="devPane-box">
+          <div class="panel"><h3>盒子连接状态</h3>
+            <div class="toolStatus" id="boxDevStatus">检测中…</div>
+            <p class="hint" style="margin-top:8px">若显示未连接，先切到「本机手机」标签，在底部「远程盒子桥接」开启开关、填地址与密钥并测试连接。盒子端 BoxAgent 需开启桥接并授予 root。</p>
+          </div>
+          <div class="panel"><h3>Root shell</h3>
+            <p>在电视盒子上以 root 执行命令（输出首行 <code>[engine] box-su</code> 表示确实打到了盒子）。高危命令硬拦截、60 秒看门狗、64KB 截断。</p>
+            <input id="boxCmdInput" class="boxCmd" placeholder="例如：getprop ro.product.model  /  pm list packages -3  /  df -h" style="margin-top:10px"/>
+            <div class="rowBtns" style="margin-top:8px"><button class="btn primary" id="boxCmdRun">执行</button><button class="btn" id="boxCmdClear">清空输出</button></div>
+            <pre class="phoneOut" id="boxShellOut">（尚无输出）</pre>
+          </div>
+          <div class="panel"><h3>界面操作</h3>
+            <p>点击/滑动/按键/打开应用/截图，直接作用于电视盒子屏幕。参数在下方输入，点按钮执行。</p>
+            <div class="row" style="margin-top:8px">
+              <input id="boxTapArg" class="field" placeholder="tap: x y  (例 960 540)" style="flex:1;min-width:150px"/>
+              <input id="boxSwipeArg" class="field" placeholder="swipe: x1 y1 x2 y2 [ms]" style="flex:1;min-width:170px"/>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <input id="boxTextArg" class="field" placeholder="text: 要输入的文本" style="flex:1;min-width:150px"/>
+              <input id="boxAppArg" class="field" placeholder="openapp: 包名" style="flex:1;min-width:170px"/>
+            </div>
+            <div class="boxActGrid">
+              <button data-act="tap">点按</button>
+              <button data-act="swipe">滑动</button>
+              <button data-act="text">输入</button>
+              <button data-act="key">HOME</button>
+              <button data-act="back">返回</button>
+              <button data-act="openapp">打开应用</button>
+              <button data-act="screenshot">截图</button>
+            </div>
+            <p class="hint" style="margin-top:8px">按键按钮为 HOME；ADB keyevent 数字可在 shell 里用 <code>input keyevent &lt;码&gt;</code>。截图返回图片预览。</p>
+            <pre class="phoneOut" id="boxActionOut">（尚无输出）</pre>
+            <img id="boxShot" class="boxShot" alt="盒子截图"/>
+          </div>
+          <div class="note warn">盒子由 root 权限直控，命令真实作用于电视盒子。请确认这是你自己的设备、周围环境与授权范围。</div>
+        </div><!-- /devPane-box -->
       </div></div></section>
 
       <!-- PROMPTS -->
@@ -938,7 +1247,7 @@ svg{display:block;flex-shrink:0}
             <span class="modeDesc" id="promptModeDesc"></span>
           </div>
           <div class="modeEditGrid">
-            <label>模式名称 <input class="field" id="cfgName" maxlength="12" placeholder="显示在工作模式条上"></label>
+            <label>模式名称 <input class="field" id="cfgName" maxlength="12" placeholder="显示在顶栏模式菜单里"></label>
             <label>模式说明 <input class="field" id="cfgDesc" maxlength="60" placeholder="一句话描述这个模式"></label>
           </div>
           <div class="customBar" id="promptCustomBar">
@@ -1065,6 +1374,14 @@ svg{display:block;flex-shrink:0}
 (function(){
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
+// v137: the native console enters the box end with ?goto=boxweb. Remember it
+// (and strip it from the URL) so boot() can open the isolated remote UI.
+const consoleGoto = params.get("goto") || "";
+if (params.has("goto")) {
+  params.delete("goto");
+  history.replaceState(null, "", location.pathname +
+    (params.toString() ? ("?" + params.toString()) : "") + location.hash);
+}
 let token = params.get("token") || "";
 // Launcher-friendly credentials. `cxkey` is the strong reusable URL key;
 // `pin` is accepted as a convenience fallback for older fixed-URL launchers.
@@ -1228,7 +1545,13 @@ let theme = localStorage.getItem("cx.theme") || "light";
 function applyTheme(){
   const dark = theme === "dark" || (theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.body.setAttribute("data-theme", dark ? "dark" : "light");
-  $("themeBtn").querySelector("use").setAttribute("href", dark ? "#i-sun" : "#i-moon");
+  // v138: the theme switch moved from the top bar into the sidebar system group.
+  const toggle=$("themeToggle");
+  if (toggle){
+    toggle.querySelector("use").setAttribute("href", dark ? "#i-sun" : "#i-moon");
+    const label=$("themeToggleLabel");
+    if (label) label.textContent = dark ? "日间模式" : "夜间模式";
+  }
 }
 applyTheme();
 
@@ -1487,6 +1810,23 @@ function msgText(el){
 //   AI reply   -> copy · regenerate · share · favorite
 //   user msg   -> copy · edit (inline edit re-sends from this turn onward)
 // Review & single-turn delete still live in 会话历史审查.
+// v139: keep the small hit-rate label next to the token lightning in sync with
+// whatever usage payload this turn has (live SSE or persisted history).
+function applyTurnHit(el, raw){
+  const hit=el.querySelector(".turnHit"); if(!hit) return;
+  let data=raw;
+  if (data===undefined){ try{ data=JSON.parse(el.dataset.usage||"{}")||{}; }catch(e){ data={}; } }
+  const u=normUsage(data||{});
+  const has=!!(u.input||u.cached||u.output);
+  const txt=has ? u.hit_rate.toFixed(1)+"%" : "—";
+  if (hit.textContent!==txt) hit.textContent=txt;
+  hit.title=has ? ("本轮缓存命中率 "+txt+" · 点闪电查看明细") : "本轮尚无用量数据";
+}
+function setTurnUsage(el, raw){
+  if(!el) return;
+  el.dataset.usage=JSON.stringify(raw||{});
+  applyTurnHit(el, raw||{});
+}
 function attachMsgOps(el, role, turnId){
   if (!turnId) return;
   const id=turnId+":"+(role==="user"?"u":"a");
@@ -1501,19 +1841,22 @@ function attachMsgOps(el, role, turnId){
       '<button class="msgOp" data-act="copy" title="复制这条消息" aria-label="复制">'+icon("i-copy")+'</button>'+
       '<button class="msgOp" data-act="regen" title="用相同问题重新生成回答" aria-label="重新生成">'+icon("i-regen")+'</button>'+
       '<button class="msgOp" data-act="share" title="分享这条消息" aria-label="分享">'+icon("i-share")+'</button>'+
-      '<button class="msgOp" data-act="fav" title="收藏这条消息" aria-label="收藏">'+icon("i-star")+'</button>';
+      '<button class="msgOp" data-act="fav" title="收藏这条消息" aria-label="收藏">'+icon("i-star")+'</button>'+
+      '<button class="msgOp" data-act="usage" title="查看本轮与本会话 Token 用量" aria-label="用量">'+icon("i-token")+'</button>'+
+      '<span class="turnHit" title="本轮缓存命中率">—</span>';
   }
   ops.querySelectorAll("button").forEach(b=>{
     b.onclick=()=>{
       const act=b.dataset.act;
       if (act==="copy"){ copyText(msgText(el)); toast("已复制这条消息"); }
       else if (act==="fav") toggleFavorite({id:id, sid:session, role:role, turnId:turnId, text:msgText(el)});
+      else if (act==="usage") openUsageInfo(el);
       else if (act==="regen") regenerateTurn(turnId);
       else if (act==="share") shareMessage(el, b);
       else if (act==="edit") editUserTurn(el, turnId);
     };
   });
-  el.appendChild(ops); markFavButton(el);
+  el.appendChild(ops); markFavButton(el); applyTurnHit(el);
 }
 // DeepSeek-style inline edit of a user message:
 //  1) replace the bubble with a textarea holding the original text
@@ -1827,20 +2170,49 @@ function normUsage(raw){
   return {input, cached, output, uncached:Math.max(0,input-cached), total:input+output,
           hit_rate: input ? +(100*cached/input).toFixed(1) : 0};
 }
-function renderUsageChip(){
-  const c=$("usageChip"); if(!c) return;
-  if(!usageTotals.turns){ c.textContent="—"; c.title="暂无用量数据，发送后显示"; return; }
-  const rate=usageTotals.input ? (100*usageTotals.cached/usageTotals.input).toFixed(1) : "0";
-  // `total` is not accumulated anywhere; derive it from input+output so the
-  // chip never shows 0 while the hit-rate (cached/input) is correct.
-  const totalTok=(usageTotals.input||0)+(usageTotals.output||0);
-  c.textContent="↯ "+fmtNum(totalTok)+" tok · 命中 "+rate+"%"+
-    (cacheIsWorthProtecting()?" ⚑":"");
-  c.title="累计 "+usageTotals.turns+" 轮 · 输入 "+fmtNum(usageTotals.input)+
-    "（缓存 "+fmtNum(usageTotals.cached)+"）· 输出 "+fmtNum(usageTotals.output)+
-    "\n⚑ 表示本会话缓存已成形：切换深度思考或工作模式会让下一轮命中归零，"+
-    "切换稳定后从再下一轮恢复；联网搜索开关不影响缓存。"+
-    "\n点击查看会话历史审查";
+// v138: the composer token chip is gone. The same totals are now shown on
+// demand from the small lightning icon after 收藏 in each assistant turn.
+function usageStatHtml(label, u, extraLine){
+  const rate = u.input ? u.hit_rate.toFixed(1) : "0";
+  return '<div class="usageStatBox"><h4>'+esc(label)+'</h4>'+
+    '<div class="usageStatLine"><span>输入 Token</span><b>'+fmtNum(u.input||0)+'</b></div>'+
+    '<div class="usageStatLine"><span>缓存命中</span><b>'+fmtNum(u.cached||0)+'</b></div>'+
+    '<div class="usageStatLine"><span>未命中</span><b>'+fmtNum(u.uncached||0)+'</b></div>'+
+    '<div class="usageStatLine"><span>输出 Token</span><b>'+fmtNum(u.output||0)+'</b></div>'+
+    '<div class="usageStatLine"><span>命中率</span><b>'+rate+'%</b></div>'+
+    (extraLine?'<div class="usageStatLine hi"><span>'+esc(extraLine.label)+
+      '</span><b>'+esc(extraLine.value)+'</b></div>':'')+
+    '</div>';
+}
+function openUsageInfo(el){
+  let raw={};
+  try{ raw=JSON.parse(el.dataset.usage||"{}")||{}; }catch(e){ raw={}; }
+  const turn=normUsage(raw);
+  const session=normUsage({input_tokens:usageTotals.input,
+    cached_tokens:usageTotals.cached, output_tokens:usageTotals.output});
+  const hasTurn=!!(turn.input||turn.cached||turn.output);
+  const mask=document.createElement("div");
+  mask.className="modalMask show";
+  mask.innerHTML='<div class="modal">'+
+    '<div class="modalHead"><b>Token 用量</b>'+
+      '<button class="iconBtn" data-close title="关闭">'+icon("i-close")+'</button></div>'+
+    '<div class="modalBody"><div class="usageStatGrid">'+
+      usageStatHtml(hasTurn?"本轮对话":"本轮对话（暂无数据）", turn,
+        hasTurn?{label:"合计", value:fmtNum(turn.total)}:null)+
+      usageStatHtml("本会话", session,
+        {label:"对话轮次", value:String(usageTotals.turns||0)})+
+    '</div><div class="hint" style="margin:12px 0 0;line-height:1.7">'+
+      '输入 Token 是每次发给 API 的整段上下文（系统词 + 历史 + 本轮输入），'+
+      '从第 0 个 token 起完全一致的前缀按命中价计费。旧轮次的单用量卡已移除，'+
+      '完整逐轮数据仍可在会话历史审查里查看。</div></div>'+
+    '<div class="modalFoot"><button class="btn" data-close>关闭</button>'+
+      '<button class="btn primary" id="usageGoReview">完整审查</button></div></div>';
+  document.body.appendChild(mask);
+  const close=()=>{ try{ mask.remove(); }catch(e){} };
+  mask.querySelectorAll("[data-close]").forEach(b=>{ b.onclick=close; });
+  mask.onclick=e=>{ if(e.target===mask) close(); };
+  const go=mask.querySelector("#usageGoReview");
+  if(go) go.onclick=()=>{ close(); switchTool("review"); };
 }
 // ---- account balance (DeepSeek /user/balance, proxied by backend) --------
 const BALANCE_REFRESH_MS = 5 * 60 * 1000;
@@ -1890,18 +2262,6 @@ async function refreshBalance(silent){
     if(!silent) toast("余额查询失败： "+e.message);
   }finally{ balanceBusy=false; }
 }
-// Keep exactly ONE per-turn usage card in the transcript (the latest one).
-// Older cards are removed; the full history stays in the review page.
-function renderPerTurnUsage(u){
-  const log=$("chatLog"); if(!log) return;
-  log.querySelectorAll(".usageCard").forEach(el=>el.remove());
-  const card=addDetails("用量 · 命中 "+u.hit_rate+"%", "i-chev", true);
-  const det=card.closest("details"); if(det) det.classList.add("usageCard");
-  card.textContent="输入 "+fmtNum(u.input)+"（缓存命中 "+fmtNum(u.cached)+
-    " · 未命中 "+fmtNum(u.uncached)+"）\n输出 "+fmtNum(u.output)+
-    " · 合计 "+fmtNum(u.total)+"\n缓存命中率 "+u.hit_rate+"%";
-  scrollLog();
-}
 function handleEvent(name, data){
   // Any real event proves codex is alive: cancel the no-response watchdog.
   clearSendWatch();
@@ -1913,7 +2273,10 @@ function handleEvent(name, data){
       runGotMessage = true;
       const el=addAssistant();
       let txt=(data.reply?data.reply+"\n\n":"")+"🧩 已编排 "+steps.length+" 步确定性流程：\n";
-      steps.forEach((s,i)=>{ txt+=(i+1)+". "+(s.label||s.action)+"  ·  "+s.action+(s.arg?(" "+s.arg):"")+"\n"; });
+      steps.forEach((s,i)=>{
+        const what=s.action==="wait"?("等待 "+s.arg+"ms"):(s.action+(s.arg?(" "+s.arg):""));
+        txt+=(i+1)+". "+(s.label||s.action)+"  ·  "+what+"\n";
+      });
       setAssistantText(el, txt.trim());
       break;
     }
@@ -1980,11 +2343,23 @@ function handleEvent(name, data){
       usageTotals.input+=u.input; usageTotals.cached+=u.cached;
       usageTotals.output+=u.output; usageTotals.turns++;
       runTok += u.total;  // feed the live meter
-      renderUsageChip(); tickRunMeter();
-      // Only the latest turn keeps its per-turn usage card; older ones are
-      // removed so they don't eat conversation space. Full per-turn numbers
-      // remain available in the review page (上下文审查).
-      renderPerTurnUsage(u);
+      tickRunMeter();
+      // v138/v139: no per-turn card in the transcript. Stash the numbers on
+      // the assistant bubble; the lightning icon opens details and the label
+      // right after it shows this turn's hit rate.
+      const msgs=[...$("chatLog").querySelectorAll(".msg.assistant")];
+      const le=(currentAssistant && currentAssistant.isConnected && msgs.indexOf(currentAssistant)>=0)
+        ? currentAssistant : msgs[msgs.length-1];
+      if (le){
+        if (!le.querySelector(".msgOps")){
+          const ops=document.createElement("div"); ops.className="msgOps";
+          ops.innerHTML='<button class="msgOp" data-act="usage" title="查看本轮与本会话 Token 用量" aria-label="用量">'+
+            icon("i-token")+'</button><span class="turnHit" title="本轮缓存命中率">—</span>';
+          ops.querySelector("button").onclick=()=>openUsageInfo(le);
+          le.appendChild(ops);
+        }
+        setTurnUsage(le, data||{});
+      }
       break;
     }
     case "log": addDetails("日志", "i-chev", true).textContent = data.text||""; break;
@@ -2024,10 +2399,10 @@ function handleEvent(name, data){
       else if (data && data.error){ const el=addAssistant(); setAssistantText(el,"结束（退出码 "+data.exit+"）\n\n"+data.error); }
       else if (!runGotMessage){
         // Only warn when THIS turn emitted no non-empty agent_message.
-        // Do not infer from the last DOM child: the usage card arrives after
-        // the message, so lastElementChild is often a details card, not the
-        // assistant bubble -- which produced a false "no output" warning even
-        // though the reply was displayed correctly.
+        // Do not infer from the last DOM child: tool/reasoning blocks arrive
+        // after the message, so lastElementChild may not be the assistant
+        // bubble -- which produced a false "no output" warning even though
+        // the reply was displayed correctly.
         setAssistantText(addAssistant(),
           "（本次运行没有返回内容。请到「使用说明 → 最近一次运行诊断」查看退出码与原始输出，把里面的内容发我即可定位。）");
       }
@@ -2227,12 +2602,45 @@ function startVisibilityPolling(){
 }
 // ---- smart mode suggestion ---------------------------------------------
 // 策略由用户配置；能力判断以当前 modeDefs 为准，模式一改提醒就跟着变。
-//   cli    = 文件/命令/工具（由内部 key 决定：full/custom[非直连] 具备）
-//   search = 联网搜索（由模式里可编辑的 search 开关决定）
-const CLI_INTENT_RE = /(运行一下|执行一下|帮我(执行|运行|编译|打包|改文件|写文件|读文件)|写入文件|保存到文件|读取文件|修改文件|创建文件|删除文件|编译|打包|抓包|反编译|git\s+(commit|push|clone))/i;
-const SEARCH_INTENT_RE = /(联网搜|搜索一下|查一下最新|最新消息|实时数据|打开(网页|链接|网站))/i;
+//   cli    = 文件/命令/工具（模式内在能力，只有它才值得提示切到全能）
+//   search = 联网搜索（本会话 quick 开关即可就地开启，不触发切模式建议）
+// v110: 与 v109 的检索意图对称放宽——"跑一下""帮我改下文件""调用工具"等
+// 口语说法原本只有"运行一下/执行一下"才命中，工具缺口漏判。
+const CLI_INTENT_RE = /(运行|执行|跑一下|跑个|帮我跑|调用工具|用工具|调工具|用命令行|开终端|进终端|写文件|写个文件|写入文件|保存到文件|建文件|建个文件|创建文件|删文件|删掉文件|删除文件|改文件|改下文件|修改文件|读文件|读下文件|读取文件|看日志|装个包|编译|打包|抓包|反编译|git\s+(commit|push|clone|pull|status))/i;
+// v109: 放宽口语化检索意图——"试试用工具搜索""查一下"这类说法原本漏判。
+// v112: 补"新闻/资讯/热点/今天发生"——AI 答"没法获取实时新闻"说明要的是新闻，
+// 但旧正则只认"最新消息/实时数据"，新闻类需求整段漏判，该弹不弹。
+const SEARCH_INTENT_RE = /(联网搜|搜索|搜一下|搜搜|查一下|查查|上网|网上查|最新消息|实时数据|新闻|资讯|热点|今天发生|今日发生|打开(网页|链接|网站))/i;
 const EXPLAIN_ONLY_RE = /(解释|什么是|为什么|区别|原理|什么意思|讲讲|翻译|润色|举个例子|这段代码)/i;
-const CAP_LIMIT_RE = /(无法|不能|没有(工具|权限|能力)|不支持|仅能|只能|受限|建议切换|需要切换|请切换|改用|换成)/;
+// v111: 补口语边界——"查不了""没有可以查询…的工具"这类隔字说法此前漏判。
+const CAP_LIMIT_RE = /(无法|不能|没法|没办法|做不到|跑不了|执行不了|弄不了|查不了|搜不了|读不了|写不了|改不了|看不了|开不了|没有[^。！？\n]{0,20}(工具|权限|能力|命令行|终端)|不支持|仅能|只能|受限|搜不到|查不到|拉不到|读写不了|建议切换|需要切换|请切换|改用|换成)/;
+// v109: 一次性 cx.suggested.<sid> 会把会话永久锁死——用户忽略一次后再也收不到
+// 提醒。改成按能力维度的冷却：同一缺口解决/忽略后隔 N 轮仍可再提醒。
+// v111: 用户点了卡上的行动（开联网/切模式）后标 settled —— 本会话不再弹同类卡；
+// 手动切换工作模式或新建会话视为重置，清空本会话的 suggested 状态。
+const SUGGEST_COOLDOWN_TURNS = 4;
+function suggestKey(sid, cap){ return "cx.suggested."+sid+"."+cap; }
+function suggestCooling(sid, cap, turnCount){
+  const raw=localStorage.getItem(suggestKey(sid,cap));
+  if (raw===null) return false;
+  if (raw==="settled") return true;
+  const last=parseInt(raw,10);
+  return Number.isFinite(last) && (turnCount-last) < SUGGEST_COOLDOWN_TURNS;
+}
+function markSuggested(sid, cap, turnCount){
+  localStorage.setItem(suggestKey(sid,cap), String(turnCount));
+}
+function settleSuggested(sid, cap){
+  localStorage.setItem(suggestKey(sid,cap), "settled");
+}
+function clearSuggested(sid){
+  if (!sid) return;
+  const prefix="cx.suggested."+sid+".";
+  for (let i=localStorage.length-1; i>=0; i--){
+    const k=localStorage.key(i);
+    if (k && k.indexOf(prefix)===0) localStorage.removeItem(k);
+  }
+}
 function modeCan(key, cap){
   const c=modeDefs[key] || MODE_DEFAULTS[key] || {};
   if (cap==="cli") return key==="full" || (key==="custom" && !c.direct);
@@ -2252,49 +2660,83 @@ function suggestTargets(miss){
     // 用户选的「优先建议模式」排最前，其余按定义顺序
     .sort((a,b)=>(a===suggestCfg.preferred?-1:0)-(b===suggestCfg.preferred?-1:0));
 }
+// v108: 能力提醒分流。联网搜索是会话内 quick 开关，就地开启即可，切模式是
+// 错误建议（还会白赔一轮缓存）；只有文件/命令工具是模式内在能力，才提示切换。
 async function maybeSuggestMode(){
   if (suggestCfg.policy==="off" || !session || busy) return;
-  if (localStorage.getItem("cx.suggested."+session)) return;
   try{
     const r=await api("GET","/api/history?s="+encodeURIComponent(session));
     const msgs=r.messages||[];
     const turnCount=(r.turn_count||0);
-    if (turnCount < 4) return;
-    const recentUser=msgs.slice(-8).filter(m=>m.role==="user").map(m=>m.content||"").join("\n");
-    if (EXPLAIN_ONLY_RE.test(recentUser)) return;
-    // 关键：当前模式若已具备所需能力（例如用户把纯对话的联网打开了），不打扰。
-    const miss=neededCaps(recentUser).filter(c=>!modeCan(workMode,c));
-    if (!miss.length) return;
+    if (turnCount < 2) return;   // v111: 旧版要 4 轮才看，新会话 2 轮的真实需求被漏掉
+    // v112: 只看最新一轮的用户意图。旧版把最近 8 轮所有 user 消息拼起来判断，
+    // 历史里一句"调用工具查一下"会让当前"联网搜索一下吧"同时命中 cli+search，
+    // 被误判成缺工具 → 弹「切到全能」。意图和边界都必须是"这一轮"的。
+    const lastUser=[...msgs].reverse().find(m=>m.role==="user" && String(m.content||"").trim());
+    const curUser=lastUser ? String(lastUser.content) : "";
+    if (EXPLAIN_ONLY_RE.test(curUser)) return;
+    // v111: 三种真实状态一起做过滤——当前模式的工具能力 + 会话内联网/深度思考开关。
+    // 开关状态取 effectiveModeCfg（含 quick 覆盖），不是模式默认值：用户若已在本
+    // 会话主动开启联网或深度思考，说明在自行管理会话能力，不要再弹卡打扰。
+    const effNow=effectiveModeCfg();
+    const hasNow={cli:modeCan(workMode,"cli"), search:!!effNow.search, think:!!effNow.think};
+    if (hasNow.search || hasNow.think) return;   // 已开启增强开关 = 不要乱弹
+    // v109: 只过滤冷却期内的缺口，不再整会话永久锁死。
+    const caps=neededCaps(curUser).filter(c=>!hasNow[c] && !suggestCooling(session,c,turnCount));
+    if (!caps.length) return;
     if (suggestCfg.policy==="cautious"){
       // 保守档仍要求助手明说做不到，避免正常技术问答被误判。
+      // v112: 同样只看最新一轮 assistant——历史里"无法联网"不该替这一轮背书。
       const lastAssistant=[...msgs].reverse()
         .find(m=>m.role==="assistant" && String(m.content||"").trim());
       if (!lastAssistant || !CAP_LIMIT_RE.test(String(lastAssistant.content))) return;
     }
-    const targets=suggestTargets(miss);
-    if (!targets.length) return;
-    localStorage.setItem("cx.suggested."+session,"1");
+    const needCli=caps.indexOf("cli")>=0;
+    let targets=[];
+    if (needCli){
+      targets=suggestTargets(caps);
+      if (!targets.length) return;
+    }
+    // v109: 按能力分别记冷却起点；老版 cx.suggested.<sid> 整数键不再读。
+    caps.forEach(c=>markSuggested(session,c,turnCount));
     const el=addAssistant(); el.classList.add("modeSuggest");
-    const btns=targets.slice(0,2).map((k,i)=>
-      '<button class="btn'+(i===0?" primary":"")+'" data-to="'+k+'">切到'+esc(modeLabel(k))+'</button>'
-    ).join("")+'<button class="btn" data-to="x">保持当前模式</button>';
-    el.innerHTML='<div class="msTitle">当前模式缺少所需能力</div>'+
-      '<div class="msBody"></div><div class="msBtns">'+btns+'</div>';
-    const needName=miss.map(c=>c==="cli"?"文件 / 命令工具":"联网搜索").join(" + ");
-    el.querySelector(".msBody").textContent =
-      "这一步需要 "+needName+"，当前模式没有。切到 "+targets.slice(0,2).map(modeLabel).join(" / ")+
-      " 即可继续；模式能力可在设置页自定义。";
-    el.querySelectorAll(".msBtns button").forEach(b=>{
-      b.onclick=()=>{
-        const to=b.dataset.to;
-        if (to!=="x"){
-          setWorkMode(to, true);
-          toast("已切换，接下来的消息将使用新能力"+
-            (cacheIsWorthProtecting()?" · 下一轮缓存会重新计算":""));
-        }
+    if (!needCli){
+      // 只缺联网：给出就地开启卡片。不动 workMode，也不改任何请求前缀。
+      el.innerHTML='<div class="msTitle">这一轮可能需要联网搜索</div>'+
+        '<div class="msBody">当前会话还没有开启联网搜索。开启只控制本轮是否检索，'+
+        '不需要切换工作模式；联网工具在本会话内锁定，稳定后不影响缓存命中。</div>'+
+        '<div class="msBtns"><button class="btn primary" data-act="search">开启联网搜索</button>'+
+        '<button class="btn" data-act="x">不用了</button></div>';
+      el.querySelector('[data-act="search"]').onclick=()=>{
+        if (!effectiveModeCfg().search) toggleQuick("search");
+        settleSuggested(session,"search");   // v111: 已行动，本会话不再弹同类卡
         el.remove();
       };
-    });
+      el.querySelector('[data-act="x"]').onclick=()=>el.remove();
+    } else {
+      const btns=targets.slice(0,2).map((k,i)=>
+        '<button class="btn'+(i===0?" primary":"")+'" data-to="'+k+'">切到'+esc(modeLabel(k))+'</button>'
+      ).join("")+'<button class="btn" data-to="x">保持当前模式</button>';
+      el.innerHTML='<div class="msTitle">当前模式缺少文件 / 命令工具能力</div>'+
+        '<div class="msBody"></div><div class="msBtns">'+btns+'</div>';
+      const needName=caps.map(c=>c==="cli"?"文件 / 命令工具":"联网搜索").join(" + ");
+      el.querySelector(".msBody").textContent =
+        "这一步需要 "+needName+"，当前模式没有。切到 "+targets.slice(0,2).map(modeLabel).join(" / ")+
+        " 即可继续；模式能力可在设置页自定义。";
+      el.querySelectorAll(".msBtns button").forEach(b=>{
+        b.onclick=()=>{
+          const to=b.dataset.to;
+          if (to!=="x"){
+            setWorkMode(to, true);
+            // v111: 卡上行动已执行——本会话这些能力不再重复提醒。
+            caps.forEach(c=>settleSuggested(session,c));
+            toast("已切换，接下来的消息将使用新能力"+
+              (cacheIsWorthProtecting()?" · 下一轮缓存会重新计算":""));
+          }
+          el.remove();
+        };
+      });
+    }
     scrollLog();
   }catch(e){ /* suggestion is best-effort */ }
 }
@@ -2334,8 +2776,12 @@ function setWorkMode(mode, quiet){
   const cached=(sessionsCache||[]).find(x=>x.id===session);
   if (cached){ cached.think=null; cached.search=null; }
   renderMode();
-  if(!quiet) toast("已切换："+modeLabel(workMode)+
-    (cacheIsWorthProtecting()?" · 下一轮缓存会重新计算":""));
+  if(!quiet){
+    // v111: 用户手动换模式 = 重新评估能力的信号，清掉本会话的提醒冷却/已处理状态。
+    clearSuggested(session);
+    toast("已切换："+modeLabel(workMode)+
+      (cacheIsWorthProtecting()?" · 下一轮缓存会重新计算":""));
+  }
   if (session) updateSessionMeta(session,{mode:mode, think:null, search:null});
 }
 function toggleQuick(kind){
@@ -2370,8 +2816,8 @@ function renderPromptIdOptions(){
 }
 function renderMode(){
   const cfg=modeCfg(), eff=effectiveModeCfg();
-  // both mode switches (chat bar + prompts page) stay in sync; names are editable
-  document.querySelectorAll("#modeSeg button, #promptModeSeg button").forEach(b=>{
+  // The prompts-page editor keeps the four editable mode chips.
+  document.querySelectorAll("#promptModeSeg button").forEach(b=>{
     const k=b.dataset.mode, d=modeDefs[k];
     b.classList.toggle("on", k===workMode);
     const nm=(d&&d.name)?d.name:modeLabel(k);
@@ -2392,7 +2838,15 @@ function renderMode(){
   $("customHint").textContent="↑ 正在编辑「"+(cfg.name||modeLabel(workMode))+"」模式，改动自动保存";
   const adjusted=(quickThink!==null||quickSearch!==null)?" · 本会话已手动调整":"";
   const modeDesc=(cfg.name||modeLabel(workMode))+" · "+(cfg.desc||MODE_LABEL_FALLBACK[workMode]||"");
-  $("modeCaption").textContent=modeDesc+adjusted;
+  const modeBtn=$("modeBtn");
+  if (modeBtn) modeBtn.title="当前："+modeDesc+adjusted+" · 点击切换工作模式";
+  document.querySelectorAll("#modeMenu button").forEach(b=>{
+    const d=modeDefs[b.dataset.mode]||{};
+    b.classList.toggle("on", b.dataset.mode===workMode);
+    const bName=b.querySelector("b"), bDesc=b.querySelector("small");
+    if (bName) bName.textContent=(d&&d.name)?d.name:modeLabel(b.dataset.mode);
+    if (bDesc) bDesc.textContent=(d&&d.desc)||MODE_LABEL_FALLBACK[b.dataset.mode]||"";
+  });
   $("promptModeDesc").textContent=modeDesc+" · 推理 "+(EFFORT_LABEL[cfg.effort]||cfg.effort);
   // Composer toggles are real buttons: clicking overrides the preset for this
   // session only. They work in pure-chat too (as an explicit instruction).
@@ -2405,8 +2859,33 @@ function renderMode(){
   $("tglThink").disabled=$("tglSearch").disabled=false;
   $("tglThink").style.opacity=$("tglSearch").style.opacity="1";
 }
-["#modeSeg","#promptModeSeg"].forEach(sel=>{
+["#promptModeSeg"].forEach(sel=>{
   document.querySelectorAll(sel+" button").forEach(b=>{ b.onclick=()=>setWorkMode(b.dataset.mode); });
+});
+// v138: the four modes are collected in this one dropdown at the old theme
+// button's slot. The menu is rebuilt on open so renamed modes show immediately.
+function renderModeMenu(){
+  const menu=$("modeMenu"); if(!menu) return;
+  menu.innerHTML=Object.keys(MODE_DEFAULTS).map(k=>{
+    const d=modeDefs[k]||{}, nm=d.name||modeLabel(k);
+    return '<button data-mode="'+esc(k)+'" class="'+(k===workMode?"on":"")+'">'+
+      '<b>'+esc(nm)+'</b><small>'+esc(d.desc||MODE_LABEL_FALLBACK[k]||"")+'</small></button>';
+  }).join("");
+  menu.querySelectorAll("button").forEach(b=>{
+    b.onclick=()=>{ menu.hidden=true; setWorkMode(b.dataset.mode); };
+  });
+  const btn=$("modeBtn");
+  if(btn) btn.title="当前："+(modeDefs[workMode]&&modeDefs[workMode].name||modeLabel(workMode))+" · 点击切换工作模式";
+}
+$("modeBtn").onclick=(e)=>{
+  e.stopPropagation();
+  const menu=$("modeMenu"); if(!menu) return;
+  if (menu.hidden){ renderModeMenu(); menu.hidden=false; }
+  else menu.hidden=true;
+};
+document.addEventListener("click",(e)=>{
+  const menu=$("modeMenu"), btn=$("modeBtn");
+  if (menu && !menu.hidden && !menu.contains(e.target) && !(btn && btn.contains(e.target))) menu.hidden=true;
 });
 $("modeResetBtn").onclick=resetModeDefs;
 function editMode(f, v){ modeCfg()[f]=v; saveModeDefs(); renderMode(); }
@@ -2420,7 +2899,6 @@ $("cfgPromptId").onchange=()=>editMode("promptId", $("cfgPromptId").value);
 $("cfgCtx").onchange=()=>editMode("ctx", $("cfgCtx").checked);
 $("cfgMemory").onchange=()=>editMode("memory", $("cfgMemory").checked);
 $("cfgDirect").onchange=()=>editMode("direct", $("cfgDirect").checked);
-$("usageChip").onclick=()=>switchTool("review");
 $("balanceRow").onclick=()=>refreshBalance(false);
 setInterval(()=>{ refreshBalance(true); }, BALANCE_REFRESH_MS);
 
@@ -2545,9 +3023,20 @@ async function send(){
       injections.push({kind:"深度思考指令", text:thinkText}); }
     if (cfg.search){ out = "[联网要求] " + searchText + "\n\n" + out;
       injections.push({kind:"联网搜索", text:searchText}); }
-    // Phone control is no longer granted to free-form Codex sessions. Make
-    // the boundary explicit so the model does not waste turns probing adb/pm.
-    const DEVICE_HINT = "【本机能力说明】本会话不能直接控制手机：不要调用 cxdevice，也不要用 adb/input/am/pm 探测或操作安卓系统。手机操作请使用「手机控制」模式（从用户自制技能模块中编排），或在「模块 DIY」页先建好对应模块。";
+    // Raw host shell is available to Codex-CLI sessions via `cxdevice shell`
+    // (Shizuku). Keep this hint consistent with the backend AGENTS_MD — an
+    // older "do not call cxdevice" hint here used to override AGENTS_MD every
+    // turn and made the model refuse device state queries. Interaction clicks
+    // still prefer the auditable, stoppable 手机控制 mode.
+    // v126: device target is pinned by the COMMAND NAME, not by a hidden
+    // switch. `cxdevice shell` ALWAYS = phone (matches AGENTS.md byte-for-byte,
+    // so no contradictory instruction); `cxdevice box` ALWAYS = rooted box.
+    // The phone branch stays byte-for-byte the v124 text -> bridge OFF leaves
+    // the covered prefix untouched. The box branch is a FIXED literal ->
+    // post-enable turns share identical bytes and the cache still hits.
+    const DEVICE_HINT_PHONE = "【本机能力说明】你可以用 `cxdevice shell <命令>` 经 Shizuku 在宿主 Android 以 shell 权限执行，读取已安装应用列表、系统设置、进程等真实状态（例：`cxdevice shell pm list packages -3`）。权限是 shell 用户非 root（写不了 /system、读不到别 app 私有数据），单命令 ≤4000 字符、45 秒超时、输出 ≤64KB、有审计；沙箱里直接敲 am/pm/input/adb 无效。连续交互点击优先用「手机控制」模式（用户审核过的模块 + 白名单 + 可停止），raw shell 用于只读查询与排查。";
+    const DEVICE_HINT_BOX = "【设备能力边界 · 两台设备，命令名即目标】工作区 AGENTS.md 对 `cxdevice shell` 的描述现在完全准确，无需覆盖。两条命令固定目标、与开关无关：`cxdevice shell <命令>` 永远打**手机**（Shizuku，shell 用户非 root）；`cxdevice box <命令>` 永远打**电视盒子**（ZeroTier 转发，root 权限，输出首行 [engine] box-su）。要查/改盒子就用 `cxdevice box`，例：`cxdevice box getprop ro.product.model`（盒子型号）、`cxdevice box id`（uid=0(root)）、`cxdevice box pm list packages -3`（盒子应用）、`cxdevice box dumpsys activity activities | head`（盒子界面）。要查手机就用 `cxdevice shell`，例 `cxdevice shell pm list packages -3`。点击/滑动等白名单交互动作仍在手机本机（「手机控制」模式），盒子端只开放 root shell。别把两条命令的目标搞反；用户问盒子/电视就用 `cxdevice box` 查，问手机就用 `cxdevice shell` 查，不要回答“看不到设备”。单命令 ≤4000 字符、45 秒超时、输出 ≤64KB，别跑交互式或常驻命令。";
+    const DEVICE_HINT = (window.__boxTargetOk ? DEVICE_HINT_BOX : DEVICE_HINT_PHONE);
     out = "[设备能力边界] " + DEVICE_HINT + "\n\n" + out;
     injections.push({kind:"设备能力边界", text:DEVICE_HINT});
   }
@@ -2927,15 +3416,17 @@ function renderSessionHistory(turns){
   const log=$("chatLog"); log.textContent="";
   (turns||[]).forEach(t=>{
     const tid=String(t.id||"");
+    const turnUsage=t.usage||{};
     if (t.user_input) addUser(t.user_input, tid, t.attachments);
     const evs=t.events||[];
     const msgs=evs.filter(e=>e.event==="message" && e.data && String(e.data.text||"").trim());
     const errs=evs.filter(e=>e.event==="error" && e.data && e.data.message);
     if (msgs.length){
-      const el=addAssistant(tid);
+      const el=addAssistant(tid); setTurnUsage(el, turnUsage);
       setAssistantText(el, msgs.map(m=>m.data.text).join("\n\n"));
     } else if (errs.length){
-      const el=addAssistant(tid); setAssistantText(el, "⚠️ "+errs[0].data.message);
+      const el=addAssistant(tid); setTurnUsage(el, turnUsage);
+      setAssistantText(el, "⚠️ "+errs[0].data.message);
     }
     // Web-search sources: prefer the structured event; fall back to parsing
     // the legacy "标题 — URL" text so old turns keep their clickable links.
@@ -2958,7 +3449,7 @@ function renderSessionHistory(turns){
 async function loadSessionHistory(id, focusHit){
   histPollSig=null;   // content just refreshed; re-baseline the cheap poll
   const log=$("chatLog"); log.textContent=""; setEmpty(true);
-  usageTotals={input:0,cached:0,output:0,turns:0}; renderUsageChip();
+  usageTotals={input:0,cached:0,output:0,turns:0};
   try{
     const r=await api("GET","/api/context?s="+encodeURIComponent(id));
     const turns=r.turns||[];
@@ -2966,7 +3457,6 @@ async function loadSessionHistory(id, focusHit){
     turns.forEach(t=>{ const u=t.usage||{};
       usageTotals.input+=u.input||0; usageTotals.cached+=u.cached||0;
       usageTotals.output+=u.output||0; usageTotals.turns++; });
-    renderUsageChip();
     if (focusHit) setTimeout(()=>focusHistoryHit(focusHit), 60);
   }catch(e){ /* leave empty on error */ }
 }
@@ -2993,7 +3483,7 @@ async function newSession(){
     localStorage.setItem("cx.session",session); $("tbSession").textContent="新对话";
     pendingAttachments=[]; renderAttachments();
     $("chatLog").textContent=""; setEmpty(true);
-    usageTotals={input:0,cached:0,output:0,turns:0}; renderUsageChip();
+    usageTotals={input:0,cached:0,output:0,turns:0};
     setWorkMode("chat", true);   // new sessions default to pure-chat
     switchTool("chat");
     loadSessions(); toast("已创建新会话 "+session+"（纯对话模式）");
@@ -3229,6 +3719,357 @@ $("reviewCopyAll").onclick=async()=>{
   copyText(lines.join("\n")); toast("已复制全部对话文本");
 };
 
+/* ============================================================
+   v130 — Remote Device Session (BoxAgent UI, AI runs on the box)
+   Completely separate from the Codex-CLI session/cache machinery.
+   State: boxChatId, boxChatSeq, boxChatPollTimer, boxChatRuns.
+   ============================================================ */
+let boxChatId = localStorage.getItem("cx.boxchat.id") || "";
+let boxChatSeq = 0;
+let boxChatPollTimer = null;
+let boxChatRuns = false;
+let boxChatArmed = false;
+let boxChatCfgOpen = false;
+
+function boxChatNewId(){
+  const d=new Date();
+  const p=n=>String(n).padStart(2,"0");
+  return "bx-"+String(d.getFullYear()).slice(2)+p(d.getMonth()+1)+p(d.getDate())+
+         "-"+p(d.getHours())+p(d.getMinutes())+"-"+Math.random().toString(36).slice(2,6);
+}
+function bxEl(id){ return document.getElementById(id); }
+function bxScrollFeed(){ const f=bxEl("bxFeed"); if(f) f.scrollTop=f.scrollHeight; }
+
+async function loadBoxChatList(){
+  try{
+    const r=await api("GET","/api/box/chat/list",undefined,12000);
+    const arr=(r && r.sessions)||[];
+    const box=bxEl("boxChatList"); if(!box) return;  // v133: 列表已并入盒子端会话管理
+    const cnt=bxEl("boxChatCount");
+    box.textContent="";
+    const ids=arr.slice().sort((a,b)=>(b.last_touch||0)-(a.last_touch||0)).map(x=>x.id);
+    if(boxChatId && !ids.includes(boxChatId)) ids.unshift(boxChatId);
+    if(cnt) cnt.textContent=ids.length?"("+ids.length+")":"";
+    if(!ids.length){ box.innerHTML='<div class="sessEmpty">远程会话请在原生控制台 →「远程 Web 前端」里创建</div>'; return; }
+    ids.forEach(id=>{
+      const row=document.createElement("div");
+      row.className="sessItem"+(id===boxChatId&&currentTool==="boxchat"?" active":"");
+      row.innerHTML='<i class="sq"></i><span class="t"></span>';
+      row.querySelector(".t").textContent=id;
+      row.onclick=()=>openBoxChat(id);
+      box.appendChild(row);
+    });
+  }catch(e){ /* bridge offline: show a hint, never crash boot */ }
+}
+
+async function newBoxChat(){
+  const id=boxChatNewId();
+  boxChatId=id; localStorage.setItem("cx.boxchat.id",id);
+  boxChatSeq=0; boxChatRuns=false;
+  bxEl("bxSid").textContent=id;
+  bxEl("bxFeedInner").innerHTML="";
+  appendBxStep("note","新会话已就绪。先在「设置」里确认桥接地址与密钥，再用「测试连接」验证盒子在线。",true);
+  switchTool("boxchat");
+  loadBoxChatList();
+  toast("已新建远程设备会话 "+id);
+}
+
+async function openBoxChat(id){
+  boxChatId=id; localStorage.setItem("cx.boxchat.id",id);
+  boxChatSeq=0; boxChatRuns=false;
+  bxEl("bxSid").textContent=id;
+  switchTool("boxchat");
+  await refreshBoxStatus();
+  await pollBoxChat(true);   // replay full event log from the box
+  loadBoxChatList();
+}
+
+function onEnterBoxChat(){
+  bxEl("bxSid").textContent=boxChatId||"—";
+  if(!boxChatId){ newBoxChat(); return; }
+  refreshBoxStatus();
+  pollBoxChat(true);
+  startBoxChatPolling();
+}
+
+async function refreshBoxStatus(){
+  const dot=bxEl("bxDot"), stat=bxEl("bxStat"), armBtn=bxEl("bxArmBtn");
+  try{
+    const cfg=await api("GET","/api/box/config",undefined,12000);
+    if(!cfg.target_ok){ dot.className="bxDot bad"; stat.textContent="桥接未启用";
+      bxEl("bxHint").textContent="请到「设置」填写盒子地址（http://盒子ZT-IP:8124）与共享密钥并开启开关"; return; }
+    const ping=await api("POST","/api/box/ping",{},12000);
+    if(ping.ok){ dot.className="bxDot on"; stat.textContent="盒子在线 · "+(ping.engine||"box-su")+" · root "+(ping.root?"已授权":"未授权");
+      boxChatArmed=!!ping.armed; }
+    else { dot.className="bxDot bad"; stat.textContent="盒子不可达："+(ping.error||"未知"); }
+  }catch(e){ dot.className="bxDot bad"; stat.textContent="连接失败"; }
+  armBtn.classList.toggle("armed",boxChatArmed);
+  bxEl("bxArmTxt").textContent=boxChatArmed?"root 开":"root 关";
+}
+
+async function toggleBoxArm(){
+  try{
+    const r=await api("POST","/api/box/arm",{armed:!boxChatArmed},12000);
+    if(r.ok){ boxChatArmed=!!r.armed; toast(boxChatArmed?"盒子 root 执行已开启":"盒子 root 执行已关闭（安全）"); }
+    else toast(r.error||"切换失败");
+  }catch(e){ toast(e.message); }
+  bxEl("bxArmBtn").classList.toggle("armed",boxChatArmed);
+  bxEl("bxArmTxt").textContent=boxChatArmed?"root 开":"root 关";
+}
+
+function appendBxStep(kind,text,keepIntro){
+  const inner=bxEl("bxFeedInner"); if(!inner) return;
+  if(!keepIntro){ const intro=bxEl("bxIntro"); if(intro) intro.remove(); }
+  const row=document.createElement("div");
+  row.className="bxRow "+(kind==="user"?"user":"ai");
+  const box=document.createElement("div");
+  if(kind==="user"){ box.className="bxBubble"; box.textContent=text; }
+  else if(kind==="final"){ box.className="bxBubble"; box.textContent=text||"(无答复)"; }
+  else {
+    box.className="bxStep "+kind;
+    const k=document.createElement("span"); k.className="bxK";
+    k.textContent=({think:"思考",cmd:"命令",result:"结果",note:"系统",error:"错误"})[kind]||kind;
+    box.appendChild(k);
+    const t=document.createElement("span"); t.textContent=text||""; box.appendChild(t);
+  }
+  row.appendChild(box); inner.appendChild(row); bxScrollFeed();
+}
+
+function appendBxShot(dataUrl){
+  const inner=bxEl("bxFeedInner"); if(!inner) return;
+  const img=document.createElement("img"); img.className="bxShot"; img.src=dataUrl;
+  inner.appendChild(img); bxScrollFeed();
+}
+
+async function pollBoxChat(replay){
+  if(!boxChatId) return;
+  if(replay){ boxChatSeq=0; boxChatRuns=false; }
+  try{
+    const r=await api("POST","/api/box/chat/poll",{id:boxChatId,since:boxChatSeq},12000);
+    if(!r.ok){ if(r.error) bxEl("bxHint").textContent=r.error; return; }
+    const evs=r.events||[];
+    evs.forEach(e=>{ boxChatSeq=Math.max(boxChatSeq,e.seq||0); appendBxStep(e.kind,e.text); });
+    boxChatRuns=!!r.running;
+    bxEl("bxSend").disabled=boxChatRuns;
+    bxEl("bxSend").style.display=boxChatRuns?"none":"";
+    bxEl("bxStop").style.display=boxChatRuns?"":"none";
+    if(evs.length) loadBoxChatList();
+  }catch(e){ /* transient poll error: keep the loop alive */ }
+}
+
+function startBoxChatPolling(){
+  if(boxChatPollTimer) clearInterval(boxChatPollTimer);
+  boxChatPollTimer=setInterval(()=>{ if(currentTool==="boxchat") pollBoxChat(false); },1200);
+}
+
+async function sendBoxChat(){
+  if(!boxChatId){ toast("请先新建远程设备会话"); return; }
+  const inp=bxEl("bxInput"), text=inp.value.trim();
+  if(!text){ return; }
+  if(boxChatRuns){ toast("正在执行，请先停止或等待完成"); return; }
+  inp.value=""; inp.style.height="";
+  // v132: don't render here — the box event log already contains the user
+  // event and pollBoxChat() will render it exactly once. Doing both doubled
+  // every message on screen.
+  try{
+    const r=await api("POST","/api/box/chat/send",{id:boxChatId,text},20000);
+    if(!r.ok){ appendBxStep("error",r.error||"发送失败"); return; }
+    boxChatRuns=true;
+    bxEl("bxSend").style.display="none"; bxEl("bxStop").style.display="";
+    pollBoxChat(false);
+  }catch(e){ appendBxStep("error",e.message); }
+}
+
+async function stopBoxChat(){
+  if(!boxChatId) return;
+  try{ await api("POST","/api/box/chat/stop",{id:boxChatId},12000); }
+  catch(e){ toast(e.message); }
+  pollBoxChat(false);
+}
+
+async function clearBoxChat(){
+  if(!boxChatId) return;
+  if(!confirm("清空本远程会话的对话与命令记录？（盒子端历史也会清除）")) return;
+  try{ await api("POST","/api/box/chat/reset",{id:boxChatId},12000); }
+  catch(e){ toast(e.message); }
+  boxChatSeq=0;
+  bxEl("bxFeedInner").innerHTML="";
+  appendBxStep("note","会话已清空",true);
+}
+
+/* Curated UI actions — direct to box, bypasses the AI entirely. */
+async function boxAction(act){
+  if(!boxChatId){ toast("请先新建远程设备会话"); return; }
+  let arg="";
+  if(act==="tap"){ arg=prompt("点按坐标（格式：x y，例如 960 540）：","960 540"); if(arg==null)return; }
+  else if(act==="swipe"){ arg=prompt("滑动（格式：x1 y1 x2 y2）：","300 800 1200 300"); if(arg==null)return; }
+  else if(act==="text"){ arg=prompt("输入文字：",""); if(arg==null||!arg)return; }
+  else if(act==="key"){ arg=prompt("按键（HOME/BACK/ENTER/DPAD_UP/DPAD_DOWN/音量键等）：","HOME"); if(arg==null||!arg)return; }
+  else if(act==="openapp"){ arg=prompt("应用包名（可到「全能会话」里查询已安装应用）：",""); if(arg==null||!arg)return; }
+  try{
+    const r=await api("POST","/api/box/action",{action:act,arg},12000);
+    if(!r.ok){ toast(r.error||"动作失败"); return; }
+    if(act==="screenshot"&&r.image) appendBxShot("data:image/png;base64,"+r.image);
+    else if(act==="screenshot"&&r.data) appendBxShot("data:image/png;base64,"+r.data);
+    else toast("动作已执行："+act);
+  }catch(e){ toast(e.message); }
+}
+
+function showBoxSetup(){
+  if(boxChatCfgOpen) return; boxChatCfgOpen=true;
+  const box=document.createElement("div"); box.className="modalMask show"; box.id="bxSetupMask";
+  box.innerHTML='<div class="modal bxModal"><div class="modalHead"><span>远程设备会话 · 桥接设置</span>'+
+    '<button class="iconBtn" id="bxCfgX">✕</button></div><div class="modalBody" id="bxCfgBody"></div>'+
+    '<div class="modalFoot"><button class="btn primary" id="bxCfgSave">保存</button>'+
+    '<button class="btn" id="bxCfgPing">测试连接</button></div></div>';
+  document.body.appendChild(box);
+  const close=()=>{ box.remove(); boxChatCfgOpen=false; };
+  bxEl("bxCfgX").onclick=close;
+  (async()=>{
+    try{
+      const c=await api("GET","/api/box/config",undefined,12000);
+      // v140: one address per line. Show every candidate so switching WiFi /
+      // ZeroTier / hotspot no longer means digging into a single hard-coded URL.
+      const urls = Array.isArray(c.urls) && c.urls.length ? c.urls : (c.url?[c.url]:[]);
+      bxEl("bxCfgBody").innerHTML=
+        '<div class="bxField"><label>盒子地址（每行一个：ZeroTier + 家里 WiFi + 热点…）</label>'+
+          '<textarea id="bxCfgUrl" rows="4" style="width:100%;font-family:var(--mono);font-size:12px;resize:vertical" '+
+          'placeholder="http://10.147.1.5:8124&#10;http://192.168.31.51:8124">'+esc(urls.join("\n"))+'</textarea></div>'+
+        '<div class="bxField"><label>共享密钥（与盒子 BoxAgent 设置一致，至少 8 位）</label><input id="bxCfgKey" type="password" value="'+(c.has_key?"••••••••":"")+'" placeholder="留空表示不改"></div>'+
+        '<div class="bxField"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="bxCfgOn" style="width:auto;height:auto" '+(c.enabled?"checked":"")+'> 启用桥接</label></div>'+
+        '<div class="bxPing" id="bxCfgResult">当前状态：'+(c.target_ok?"配置完整，可测试连接":"未配置完整")+'</div>'+
+        '<p class="hint" style="margin-top:10px">进入远程前端时会逐个测试这些地址并自动选用当前网络能连通的一条。盒子端需 BoxAgent v135+，在「设置」里开启远程桥并填同样的密钥。</p>';
+    }catch(e){ bxEl("bxCfgBody").textContent=e.message; }
+  })();
+  bxEl("bxCfgSave").onclick=async()=>{
+    try{
+      // Split on newline / comma / whitespace; backend de-dupes & validates.
+      const urlText=bxEl("bxCfgUrl").value||"";
+      const urls=urlText.split(/[\s,;]+/).map(s=>s.trim()).filter(Boolean);
+      const body={enabled:bxEl("bxCfgOn").checked, urls:urls, url:urls[0]||""};
+      const k=bxEl("bxCfgKey").value.trim(); if(k&&k!=="••••••••") body.key=k;
+      const r=await api("POST","/api/box/config",body,12000);
+      bxEl("bxCfgResult").textContent="已保存 "+(urls.length)+" 个地址 · "+(r.target_ok?"目标就绪":"目标未就绪");
+      refreshBoxStatus();
+    }catch(e){ bxEl("bxCfgResult").textContent=e.message; }
+  };
+  bxEl("bxCfgPing").onclick=async()=>{
+    try{
+      const r=await api("POST","/api/box/ping",{},12000);
+      bxEl("bxCfgResult").textContent=r.ok
+        ? ("连接成功 · "+r.engine+" · root "+(r.root?"已授权":"未授权")+" · chat "+(r.chat?"支持":"不支持（请升级盒子 BoxAgent 到 v130）"))
+        : ("连接失败："+(r.error||"未知"));
+      refreshBoxStatus();
+    }catch(e){ bxEl("bxCfgResult").textContent=e.message; }
+  };
+}
+
+/* v130 remote session — event wiring */
+bxEl("bxSend").onclick=sendBoxChat;
+bxEl("bxStop").onclick=stopBoxChat;
+bxEl("bxClearBtn").onclick=clearBoxChat;
+bxEl("bxArmBtn").onclick=toggleBoxArm;
+bxEl("bxSetupBtn").onclick=showBoxSetup;
+bxEl("bxInput").addEventListener("keydown",e=>{
+  if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); sendBoxChat(); }
+});
+bxEl("bxInput").addEventListener("input",e=>{
+  e.target.style.height="auto"; e.target.style.height=Math.min(120,e.target.scrollHeight)+"px";
+});
+document.querySelectorAll("[data-bxact]").forEach(b=>{ b.onclick=()=>boxAction(b.dataset.bxact); });
+
+/* ============================================================
+   v131 — Remote Web Console. The entire UI + all APIs live on the
+   box; this page only fetches a ready URL and embeds it in an iframe.
+   No chat/token/cache machinery is involved.
+   ============================================================ */
+let boxWebUrl = "";
+let boxProbeOk = false;    // v140: last probe reached a box; enables the enter button
+function bwEl(id){ return document.getElementById(id); }
+
+// v140: render the candidate address list with per-address reachability dots.
+// One candidate may work on WiFi while another works on ZeroTier; showing all
+// of them makes it obvious which address is live on the current network.
+function renderBoxCandidates(p){
+  const box=bwEl("bwCands"); if(!box) return;
+  const urls=(p&&p.candidates) || [];
+  const tried=(p&&p.tried) || [];
+  const byUrl=Object.create(null);
+  tried.forEach(t=>{ byUrl[t.url]=t.ok; });
+  const active=p&&p.ok ? p.url : "";
+  if(!urls.length){ box.innerHTML='<div class="bwHintLine">尚未填写盒子地址，点右上角设置添加</div>'; return; }
+  box.innerHTML=urls.map(u=>{
+    const isActive=(u===active);
+    const state=isActive ? "ok" : (byUrl[u]===false ? "bad" : "");
+    const tag=isActive ? "当前可用" : (byUrl[u]===false ? "不可达" : "待测");
+    return '<div class="bwCand '+state+'"><span class="dot"></span>'+
+      '<span class="u">'+esc(u)+'</span><span class="tag">'+tag+'</span></div>';
+  }).join("");
+}
+
+// v140: `enter` = true only when the USER clicked "测试并进入盒子". Reaching
+// this page via the console (goto=boxweb) probes but stays on the connection
+// page, so the user can always see/edit addresses instead of being thrown into
+// a blank box page with no way back into settings.
+async function connectBoxWeb(force, enter){
+  bwEl("bwUrl").textContent="正在检查盒子…";
+  try{
+    // Ping now also runs box_resolve(): probes every candidate, pins the first
+    // reachable one back into config, and reports tried[] for the UI.
+    const p=await api("POST","/api/box/ping",{},20000);
+    boxProbeOk=!!p.ok;
+    renderBoxCandidates(p);
+    if(!p.ok){ bwEl("bwUrl").textContent="盒子不可达："+(p.error||"请检查桥接开关、地址与密钥");
+      bwEl("bwBlank").style.display=""; return; }
+    if(p.web===false){ bwEl("bwUrl").textContent="盒子版本过旧：需 BoxAgent v131+（当前无 /ui 控制台）";
+      bwEl("bwBlank").style.display=""; return; }
+    const r=await api("GET","/api/box/weburl",undefined,12000);
+    if(!r.ok){ bwEl("bwUrl").textContent=r.error||"连接失败"; return; }
+    boxWebUrl=r.url;
+    // Register the box origin first: the native WebView only keeps same-app or
+    // explicitly whitelisted hosts inside the window.
+    try{ if(window.CXNative&&CXNative.allowBoxOrigin) CXNative.allowBoxOrigin(r.base||boxWebUrl); }catch(e){}
+    const status=(p.engine||"box-su")+" · root "+(p.root?"已授权":"未授权")+" · "+(r.base||"");
+    // v140: probe-only stays on the connection page with an explicit button.
+    if(!enter){
+      bwEl("bwUrl").textContent=status+" · 已找到可用盒子，点「测试并进入盒子」打开";
+      bwEl("bwBlank").style.display="";
+      return;
+    }
+    // v134: a cross-origin iframe is refused by WebView frame policy on some
+    // ROMs ("该内容被屏蔽了"). Open in the main WebView window instead.
+    try{
+      if(window.CXNative && CXNative.openBoxConsole){
+        CXNative.openBoxConsole(boxWebUrl);
+        bwEl("bwUrl").textContent=status+" · 已在本窗口打开盒子控制台，返回键回到连接页";
+        return;
+      }
+    }catch(e){}
+    // Plain-browser fallback: no native bridge, keep the embedded iframe.
+    bwEl("bwUrl").textContent=status+" · 盒子 "+(p.version||r.need_box_version||"v131+");
+    bwEl("bwBlank").style.display="none";
+    const f=bwEl("bwFrame");
+    if(force||f.getAttribute("src")!==boxWebUrl) f.src=boxWebUrl;
+  }catch(e){ bwEl("bwUrl").textContent="连接失败："+(e.message||"未知"); }
+}
+function onEnterBoxWeb(){
+  // v140: ALWAYS land on the connection page. Probe quietly in the background
+  // so the candidate list is fresh, but never auto-navigate into the box page.
+  bwEl("bwBlank").style.display="";
+  connectBoxWeb(false, false);
+}
+/* Reuse the v130 bridge-config modal; it already saves url/key/enabled. */
+function showBoxWebSetup(){ if(typeof showBoxSetup==="function") showBoxSetup(); }
+bwEl("bwConnect").onclick=()=>connectBoxWeb(true, true);   // v140: user explicitly enters
+bwEl("bwRefresh").onclick=()=>connectBoxWeb(true, false);  // re-probe, stay on connection page
+bwEl("bwSetup").onclick=showBoxWebSetup;
+/* v137: remote ends moved to the native console (isolated). The sidebar's
+   last system item exits the Web view back to that console. */
+(function(){
+  const ex=bxEl("btnExitWeb");
+  if(ex) ex.onclick=()=>{ if(window.CXNative && CXNative.exitWeb) CXNative.exitWeb(); };
+})();
+
 /* ---------- tool switching ---------- */
 const TOOL_META = {
   chat:{name:"对话", icon:"i-logo"}, term:{name:"终端", icon:"i-terminal"},
@@ -3236,6 +4077,8 @@ const TOOL_META = {
   files:{name:"文件管理", icon:"i-files"}, capture:{name:"网络抓包", icon:"i-capture"},
   apk:{name:"APK 工具", icon:"i-apk"}, skills:{name:"模块 DIY", icon:"i-prompt"},
   phone:{name:"手机控制", icon:"i-terminal"},
+  boxchat:{name:"远程设备会话", icon:"i-tv"},
+  boxweb:{name:"远程 Web 前端", icon:"i-tv"},
   prompts:{name:"提示词库", icon:"i-prompt"},
   sessions:{name:"会话管理", icon:"i-sessions"}, review:{name:"会话历史审查", icon:"i-file"},
   settings:{name:"设置", icon:"i-settings"}, guide:{name:"使用说明", icon:"i-guide"}
@@ -3253,7 +4096,8 @@ function switchTool(id, noHash){
   const m=TOOL_META[id];
   $("tbName").textContent=m.name;
   $("tbIcon").querySelector("use").setAttribute("href", "#"+m.icon);
-  $("tbSession").style.display = id==="chat" ? "" : "none";
+  $("tbSession").style.display = (id==="chat") ? "" : "none";
+  if (id==="boxchat"){ $("tbSession").textContent = boxChatId || "远程设备会话"; $("tbSession").style.display=""; }
   if (!noHash) location.hash = id;
   closeDrawer();
   if (id==="files") loadFiles(path);
@@ -3264,6 +4108,8 @@ function switchTool(id, noHash){
   if (id==="prompts") renderPrompts();
   if (id==="skills") renderSkills();
   if (id==="phone") refreshPhoneStatus();
+  if (id==="boxchat") onEnterBoxChat();
+  if (id==="boxweb") onEnterBoxWeb();
   if (id==="secretary") loadSecretary();
 }
 document.querySelectorAll(".navItem[data-tool]").forEach(b=>{ b.onclick=()=>switchTool(b.dataset.tool); });
@@ -3275,7 +4121,7 @@ $("drawerMask").onclick=closeDrawer;
 $("collapseBtn").onclick=closeDrawer;
 $("btnNew").onclick=newSession;
 $("mobileNew").onclick=newSession;
-$("themeBtn").onclick=()=>{
+$("themeToggle").onclick=()=>{
   const order=["light","dark","auto"];
   theme=order[(order.indexOf(theme)+1)%3];
   localStorage.setItem("cx.theme",theme); applyTheme();
@@ -3351,12 +4197,15 @@ $("termCmd").addEventListener("keydown", e=>{
   else if (e.key==="ArrowUp"){ e.preventDefault(); if(termHistIdx>0) $("termCmd").value=termHistory[--termHistIdx]||""; }
   else if (e.key==="ArrowDown"){ e.preventDefault(); if(termHistIdx<termHistory.length-1) $("termCmd").value=termHistory[++termHistIdx]||""; else {termHistIdx=termHistory.length;$("termCmd").value="";} }
 });
-// apktool / jadx are NOT in Alpine repos (verified v3.20 aarch64) and the guest
-// often cannot reach GitHub. Their official jars are bundled inside the APK at
-// /codexweb/tools, so install = copy offline + wrapper. apk add may exit 1 from
-// a harmless busybox trigger or lose the db lock to another job; APK_HELPER
-// retries and then falls back to `command -v` verification.
-const BUNDLED = "/codexweb/tools";
+// v136: apktool / jadx JARs are NOT bundled in the APK anymore (they were
+// 92 MB). They are an optional add-on placed at /sdcard/CodexWeb/tools/ on the
+// phone; BackendService copies them to /codexweb/tools at boot when present.
+// /sdcard is already bound into the proot guest, so install = copy offline +
+// wrapper. If the add-on is absent, show a clear hint instead of a fake success.
+// apk add may exit 1 from a harmless busybox trigger or lose the db lock to
+// another job; APK_HELPER retries then falls back to `command -v` verification.
+const BUNDLED = "/sdcard/CodexWeb/tools";
+const ADDON_HINT = 'echo "[提示] apktool/jadx 为可选外挂：把 apktool.jar 与 jadx.jar 放到手机 /sdcard/CodexWeb/tools/ 后重启 CodexWeb 即可离线安装。" >&2';
 // apk holds an exclusive /lib/apk/db/lock. A second apk process (another
 // install job, or a stale lock) makes it fail with "Unable to lock database".
 // Retry a few times instead of reporting a fake success; then trust
@@ -3377,12 +4226,14 @@ const APK_HELPER = [
 // points at a missing interpreter and then claim the tool was installed.
 const ENSURE_JAVA = 'command -v java >/dev/null 2>&1 || cx_apk openjdk17-jre-headless java';
 const APKTOOL_INSTALL = APK_HELPER + "\n" + ENSURE_JAVA
+  + ' && { [ -s "'+BUNDLED+'/apktool.jar" ] || { '+ADDON_HINT+'; exit 1; }; }'
   + ' && mkdir -p /opt/apktool && cp "'+BUNDLED+'/apktool.jar" /opt/apktool/apktool.jar'
   + ' && echo \'#!/bin/sh\' > /usr/local/bin/apktool'
   + ' && echo \'exec java -jar /opt/apktool/apktool.jar "$@"\' >> /usr/local/bin/apktool'
   + ' && chmod +x /usr/local/bin/apktool'
   + ' && echo "--- apktool ---" && apktool --version';
 const JADX_INSTALL = APK_HELPER + "\n" + ENSURE_JAVA
+  + ' && { [ -s "'+BUNDLED+'/jadx.jar" ] || { '+ADDON_HINT+'; exit 1; }; }'
   + ' && mkdir -p /opt/jadx && cp "'+BUNDLED+'/jadx.jar" /opt/jadx/jadx.jar'
   + ' && echo \'#!/bin/sh\' > /usr/local/bin/jadx'
   + ' && echo \'exec java -cp /opt/jadx/jadx.jar jadx.cli.JadxCLI "$@"\' >> /usr/local/bin/jadx'
@@ -3411,11 +4262,11 @@ $("termChips").querySelectorAll(".chip").forEach(el=>{
 /* ---------- tool environment: probe → checklist → selective install/uninstall ---------- */
 // Tool install commands are chosen against what Alpine v3.20 aarch64 ACTUALLY
 // ships: only tcpdump / bind-tools / openjdk are in the apk repos. apktool and
-// jadx are pure-Java tools, so their official jars are shipped INSIDE the APK
-// (/codexweb/tools) and installed offline — no GitHub access needed at runtime.
+// jadx are pure-Java tools. v136: their jars are NO LONGER bundled (92 MB) —
+// they are an optional add-on at /sdcard/CodexWeb/tools/, installed offline.
 // Never list packages that don't exist (tshark/aapt/aapt2/apksigner) as
 // `apk add` targets: that produced the "no such package" failures.
-// APKTOOL_INSTALL / JADX_INSTALL (offline, bundled jars) are defined above.
+// APKTOOL_INSTALL / JADX_INSTALL (offline, add-on jars) are defined above.
 const TOOL_DEFS = {
   capture: [
     {id:"tcpdump", name:"tcpdump", desc:"命令行抓包，导出 pcap（Alpine main）", install:"cx_apk tcpdump tcpdump", uninstall:"apk del tcpdump"},
@@ -3423,8 +4274,8 @@ const TOOL_DEFS = {
   ],
   apk: [
     {id:"java",      name:"java (JRE)", desc:"apktool / jadx 的运行依赖（openjdk17）", install:"cx_apk openjdk17-jre-headless java", uninstall:"apk del openjdk17-jre-headless"},
-    {id:"apktool",   name:"apktool",    desc:"APK 反编译 / 回编译（内置官方 jar，离线可装）", install:APKTOOL_INSTALL, uninstall:"rm -f /usr/local/bin/apktool /opt/apktool/apktool.jar"},
-    {id:"jadx",      name:"jadx",       desc:"DEX 反编译成 Java 源码（内置官方 jar，离线可装）", install:JADX_INSTALL, uninstall:"rm -f /usr/local/bin/jadx /opt/jadx/jadx.jar"},
+    {id:"apktool",   name:"apktool",    desc:"APK 反编译 / 回编译（可选外挂 jar，离线可装）", install:APKTOOL_INSTALL, uninstall:"rm -f /usr/local/bin/apktool /opt/apktool/apktool.jar"},
+    {id:"jadx",      name:"jadx",       desc:"DEX 反编译成 Java 源码（可选外挂 jar，离线可装）", install:JADX_INSTALL, uninstall:"rm -f /usr/local/bin/jadx /opt/jadx/jadx.jar"},
   ],
 };
 const ALL_TOOL_IDS = [...new Set([...TOOL_DEFS.capture, ...TOOL_DEFS.apk].map(d=>d.id))];
@@ -3566,9 +4417,9 @@ const SKILL_ACTS = [
 // not have to guess the wording that produces a useful AI draft.
 const SK_EXAMPLES = [
   ["B站搜歌", "打开哔哩哔哩，直接搜索 {关键词}，把要搜的歌名做成参数 {关键词}"],
+  ["拆成基础模块", "打开B站点搜索栏输入 {关键词}，等结果页加载后点第一条；请拆成多个基础模块"],
   ["抖音搜索", "打开抖音搜索 {关键词}"],
   ["淘宝搜商品", "打开淘宝搜索 {关键词}"],
-  ["知乎搜索", "打开知乎搜索 {关键词}"],
 ];
 try{
   $("skExamples").innerHTML = SK_EXAMPLES.map((e,i)=>'<span class="chip" data-i="'+i+'">'+esc(e[0])+"</span>").join("");
@@ -3577,88 +4428,149 @@ try{
   });
 }catch(e){ console.error("skill examples init failed", e); }
 let skillEditingId = null;
+let skillModulesCache = [];
+let draftSkills = [], draftAssembly = [], lastSkillTest = null, skRepairDraft = null;
+let testFlow = null;   // AI-assembled flow for the CURRENT module under test
+// A module is atomic: action + arg + label only. Waits and module refs live
+// in the conversation-time assembly, never in a saved module.
 function skStepRow(step){
   const row=document.createElement("div"); row.className="skStep";
   const num=document.createElement("span"); num.className="skNum";
-  const sel=document.createElement("select");
+  const act=document.createElement("select"); act.className="skAct";
   SKILL_ACTS.forEach(a=>{ const o=document.createElement("option"); o.value=a.id;
-    o.textContent=a.id+" · "+a.name; sel.appendChild(o); });
-  sel.value=(step&&step.action)||"openapp";
+    o.textContent=a.id+" · "+a.name; act.appendChild(o); });
+  act.value=(step&&step.action)||"openapp";
   const arg=document.createElement("input"); arg.className="skArg"; arg.placeholder="参数（可含 {占位符}）";
   arg.value=(step&&step.arg)||"";
   const label=document.createElement("input"); label.className="skLabel"; label.placeholder="这一步的说明";
   label.value=(step&&step.label)||"";
   const del=document.createElement("button"); del.className="skDel"; del.type="button"; del.textContent="删除";
   del.onclick=()=>row.remove();
-  row.appendChild(num); row.appendChild(sel); row.appendChild(arg); row.appendChild(label); row.appendChild(del);
+  row.appendChild(num); row.appendChild(act); row.appendChild(arg); row.appendChild(label); row.appendChild(del);
   const sync=()=>{
-    const act=SKILL_ACTS.find(a=>a.id===sel.value);
-    arg.placeholder=act&&act.ph?act.ph:"参数"; arg.title=act&&act.hint?act.hint:"";
-    arg.disabled=(sel.value==="screenshot");
-    // `sync()` runs once at construction time, before the row is appended to
-    // its host. Guard the parent so this cannot throw during top-level init
-    // (an exception here aborts the whole IIFE and leaves every page blank).
+    const a=SKILL_ACTS.find(x=>x.id===act.value);
+    arg.placeholder=a&&a.ph?a.ph:"参数"; arg.title=a&&a.hint?a.hint:"";
+    arg.disabled=(act.value==="screenshot");
     const parent=row.parentNode;
-    if (!parent) return;
-    [...parent.children].forEach((c,i)=>{ const n=c.querySelector(".skNum"); if(n) n.textContent=String(i+1).padStart(2,"0"); });
+    if(parent) [...parent.children].forEach((c,i)=>{ const n=c.querySelector(".skNum"); if(n) n.textContent=String(i+1).padStart(2,"0"); });
   };
-  sel.onchange=sync; sync();
+  act.onchange=sync; sync();
   return row;
 }
 function readSkillEditor(){
-  const rows=[...$("skSteps").children];
-  const steps=rows.map(r=>({
-    action:r.querySelector("select").value,
-    arg:r.querySelector(".skArg").value.trim(),
-    label:r.querySelector(".skLabel").value.trim(),
+  const steps=[...$("skSteps").children].map(r=>({
+    type:"action", action:r.querySelector(".skAct").value,
+    arg:r.querySelector(".skArg").value.trim(), label:r.querySelector(".skLabel").value.trim()
   }));
+  const requires=$("skRequires").value.split(/[,，;；]/).map(x=>x.trim()).filter(Boolean);
   return {id:skillEditingId||undefined, name:$("skName").value.trim(),
-          desc:$("skDesc").value.trim(), steps};
+          desc:$("skDesc").value.trim(), scope:$("skScope").value.trim(),
+          requires, steps};
 }
 function setSkillEditor(skill){
   skillEditingId = skill ? skill.id : null;
   $("skName").value = skill ? skill.name : "";
   $("skDesc").value = skill ? skill.desc : "";
+  $("skScope").value = skill ? (skill.scope||"") : "";
+  $("skRequires").value = skill ? (skill.requires||[]).join("，") : "";
   const host=$("skSteps"); host.textContent="";
   const steps = skill && skill.steps && skill.steps.length ? skill.steps : [{}];
   steps.forEach(s=>host.appendChild(skStepRow(s)));
   $("skEditHint").textContent = skill ? "正在编辑："+skill.name : "新模块 · 填写后点「保存模块」";
+  $("skTestBox").style.display="none";
+  testFlow=null; $("skFlowBox").style.display="none";
 }
 async function renderSkills(){
   try{
     const r=await api("GET","/api/skills");
-    const skills=r.skills||[]; const host=$("skList"); host.textContent="";
-    if(!skills.length){ host.innerHTML='<div class="hint">还没有技能模块。用上方的 AI 生成草稿，或手动添加一个。</div>'; return; }
+    const skills=r.skills||[]; skillModulesCache=skills.filter(m=>m.kind!=="flow"&&!m.legacy);
+    const host=$("skList"); host.textContent="";
+    if(!skills.length){ host.innerHTML='<div class="hint">还没有基础模块。用上方的 AI 生成草稿，或手动添加一个。</div>'; return; }
     skills.forEach(s=>{
+      const legacy=!!s.legacy||s.kind==="flow";
       const card=document.createElement("div"); card.className="skCard"+(s.enabled?"":" off");
-      const h=document.createElement("h4"); h.textContent=s.name;
+      const h=document.createElement("h4"); h.textContent=legacy?(s.name+"（旧流程）"):s.name;
       const meta=document.createElement("div"); meta.className="skMeta";
-      meta.textContent=(s.desc||"（无说明）")+"\n"+s.steps.length+" 步 · "+(s.enabled?"已启用":"已停用");
+      meta.textContent=(s.desc||"（无说明）")+"\n"+s.steps.length+" 步 · "+
+        (legacy?"不再支持，建议删除重建":(s.enabled?"已启用":"已停用"))+
+        (!legacy&&((s.scope||"")||(s.requires||[]).length)?
+          "\n所属流程："+(s.scope||"通用")+" · 前置："+((s.requires||[]).join("、")||"无"):"");
       card.appendChild(h); card.appendChild(meta);
       (s.params||[]).forEach(p=>{ const tag=document.createElement("span"); tag.className="skParam"; tag.textContent="{"+p+"}"; card.appendChild(tag); });
       const btns=document.createElement("div"); btns.className="rowBtns";
-      const edit=document.createElement("button"); edit.className="btn"; edit.textContent="编辑";
-      edit.onclick=()=>{ setSkillEditor(s); $("view-skills").scrollIntoView({behavior:"smooth"}); toast("已载入到编辑区"); };
-      const tog=document.createElement("button"); tog.className="btn"; tog.textContent=s.enabled?"停用":"启用";
-      tog.onclick=async()=>{ try{ await api("POST","/api/skills/toggle",{id:s.id,enabled:!s.enabled}); renderSkills(); }catch(e){toast(e.message);} };
+      if(!legacy){
+        const edit=document.createElement("button"); edit.className="btn"; edit.textContent="编辑";
+        edit.onclick=()=>{ setSkillEditor(s); $("view-skills").scrollIntoView({behavior:"smooth"}); toast("已载入到编辑区"); };
+        const test=document.createElement("button"); test.className="btn"; test.textContent="测试";
+        test.onclick=()=>{ setSkillEditor(s); openSkillTest(s); $("view-skills").scrollIntoView({behavior:"smooth"}); };
+        const tog=document.createElement("button"); tog.className="btn"; tog.textContent=s.enabled?"停用":"启用";
+        tog.onclick=async()=>{ try{ await api("POST","/api/skills/toggle",{id:s.id,enabled:!s.enabled}); renderSkills(); }catch(e){toast(e.message);} };
+        btns.appendChild(edit); btns.appendChild(test); btns.appendChild(tog);
+      }else{
+        const warn=document.createElement("span"); warn.className="hint"; warn.textContent="旧格式不可编辑";
+        btns.appendChild(warn);
+      }
       const del=document.createElement("button"); del.className="btn danger"; del.textContent="删除";
-      del.onclick=async()=>{ if(!confirm("删除模块「"+s.name+"」？"))return;
+      del.onclick=async()=>{ if(!confirm("删除「"+s.name+"」？"))return;
         try{ await api("POST","/api/skills/delete",{id:s.id}); if(skillEditingId===s.id) setSkillEditor(null); renderSkills(); toast("已删除"); }catch(e){toast(e.message);} };
-      btns.appendChild(edit); btns.appendChild(tog); btns.appendChild(del); card.appendChild(btns);
+      btns.appendChild(del); card.appendChild(btns);
       host.appendChild(card);
     });
   }catch(e){ $("skList").textContent=e.message; }
 }
+function renderAssembly(a){
+  return (a||[]).map(s=>s.type==="wait"?("等待 "+s.ms+"ms"):(s.name||s.id||"模块")).join(" → ");
+}
+function renderDrafts(){
+  const host=$("skDraftList"); host.textContent="";
+  $("skDraftBtns").style.display=draftSkills.length?"":"none";
+  if(!draftSkills.length) return;
+  const h=document.createElement("div"); h.className="hint";
+  h.textContent="拆成 "+draftSkills.length+" 个基础模块"+(draftAssembly.length?" · 建议组装："+renderAssembly(draftAssembly):"");
+  host.appendChild(h);
+  draftSkills.forEach((d,i)=>{
+    const card=document.createElement("div"); card.className="skCard";
+    const h4=document.createElement("h4"); h4.textContent=(i+1)+". "+d.name;
+    const meta=document.createElement("div"); meta.className="skMeta";
+    meta.textContent=(d.desc||"（无说明）")+"\n"+(d.steps||[]).map(s=>s.action+" "+s.arg).join(" → ")+
+      (((d.scope||"")||(d.requires||[]).length)?
+        "\n所属流程："+(d.scope||"通用")+" · 前置："+((d.requires||[]).join("、")||"无"):"");
+    card.appendChild(h4); card.appendChild(meta);
+    (d.params||[]).forEach(p=>{ const tag=document.createElement("span"); tag.className="skParam"; tag.textContent="{"+p+"}"; card.appendChild(tag); });
+    const btns=document.createElement("div"); btns.className="rowBtns";
+    const load=document.createElement("button"); load.className="btn"; load.textContent="载入编辑";
+    load.onclick=()=>{ setSkillEditor(d); $("view-skills").scrollIntoView({behavior:"smooth"}); toast("已载入编辑区"); };
+    const drop=document.createElement("button"); drop.className="btn"; drop.textContent="移除草稿";
+    drop.onclick=()=>{ draftSkills.splice(i,1); renderDrafts(); };
+    btns.appendChild(load); btns.appendChild(drop); card.appendChild(btns);
+    host.appendChild(card);
+  });
+}
 $("skDraft").onclick=async()=>{
   const spec=$("skSpec").value.trim();
-  if(!spec){ toast("请先描述这个模块要做什么"); return; }
+  if(!spec){ toast("请先描述要做什么"); return; }
   const btn=$("skDraft"); btn.disabled=true; $("skDraftHint").textContent="AI 生成中…";
   try{
     const r=await api("POST","/api/skills/draft",{spec},120000);
-    setSkillEditor(r.skill); $("skDraftHint").textContent="草稿已生成，请检查步骤和参数后保存。";
+    draftSkills=(r.skills||[]).slice(); draftAssembly=r.assembly||[];
+    renderDrafts();
+    if(draftSkills.length) setSkillEditor(draftSkills[0]);
+    $("skDraftHint").textContent=draftSkills.length?
+      ("已拆成 "+draftSkills.length+" 个基础模块，检查后保存"):"AI 没有给出模块，请改写描述再试";
     toast("草稿已生成");
   }catch(e){ $("skDraftHint").textContent=""; toast(e.message); }
   finally{ btn.disabled=false; }
+};
+$("skDraftSaveAll").onclick=async()=>{
+  if(!draftSkills.length) return;
+  if(!confirm("保存这 "+draftSkills.length+" 个基础模块？")) return;
+  try{
+    const r=await api("POST","/api/skills/save-many",{skills:draftSkills},120000);
+    skillModulesCache=r.skills||[];
+    draftSkills=[]; draftAssembly=[]; renderDrafts(); await renderSkills();
+    if(skillEditingId && (r.saved||[]).indexOf(skillEditingId)>=0) setSkillEditor(null);
+    toast("已保存 "+(r.saved||[]).length+" 个基础模块");
+  }catch(e){ toast(e.message); }
 };
 $("skAddStep").onclick=()=>{ $("skSteps").appendChild(skStepRow({})); };
 $("skReset").onclick=()=>{ setSkillEditor(null); $("skDraftHint").textContent=""; };
@@ -3666,9 +4578,192 @@ $("skSave").onclick=async()=>{
   const sk=readSkillEditor();
   try{
     const r=await api("POST","/api/skills/save",{skill:sk});
+    skillModulesCache=r.skills||[];
     setSkillEditor(r.skill); $("skEditHint").textContent="已保存："+r.skill.name+"（"+r.skill.steps.length+" 步）";
     renderSkills(); toast("模块已保存");
   }catch(e){ toast(e.message); }
+};
+/* ---------- skill test (dry-run / live) ---------- */
+function openSkillTest(skill){
+  $("skTestBox").style.display="";
+  // Never attach a previous module's log/flow to a different module.
+  lastSkillTest=null; skRepairDraft=null; testFlow=null;
+  $("skRepairBox").style.display="none"; $("skFlowBox").style.display="none";
+  const host=$("skTestParams"); host.textContent="";
+  const sk=skill||readSkillEditor();
+  // derive params from the editor preview: collect {name} across the skill spec
+  const spec=[$("skName").value,$("skDesc").value,JSON.stringify(sk.steps||[])].join(" ");
+  const names=[]; const re=/\{([A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,31})\}/g; let m;
+  while((m=re.exec(spec))){ if(names.indexOf(m[1])<0) names.push(m[1]); }
+  if(!names.length){ host.innerHTML='<div class="hint">这个模块没有参数，可直接测试。</div>'; }
+  names.forEach(n=>{
+    const row=document.createElement("div"); row.className="rowBtns"; row.style.margin="4px 0";
+    const lb=document.createElement("span"); lb.className="hint"; lb.textContent="{"+n+"}"; lb.style.minWidth="72px";
+    const inp=document.createElement("input"); inp.className="field"; inp.dataset.pname=n;
+    inp.placeholder="填入 "+n+" 的测试值"; inp.style.flex="1";
+    row.appendChild(lb); row.appendChild(inp); host.appendChild(row);
+  });
+  $("skTestOut").textContent="（尚无测试输出）";
+}
+function collectTestSkill(){
+  const sk=readSkillEditor();
+  if(!sk.id){ toast("请先保存模块，再测试"); return null; }
+  const params={}; [...$("skTestParams").querySelectorAll("input[data-pname]")].forEach(i=>params[i.dataset.pname]=i.value.trim());
+  return {skill:sk, params};
+}
+function renderPlan(plan){
+  if(!plan||!plan.length) return "（展开后没有步骤）";
+  return plan.map((s,i)=>{
+    const k=s.type==="wait"?("等待 "+s.wait_ms+"ms"):(s.action+" "+s.arg);
+    return String(i+1).padStart(2,"0")+". "+(s.label||"")+"  ["+k+"]";
+  }).join("\n");
+}
+function renderTestFlow(){
+  if(!testFlow){ $("skFlowBox").style.display="none"; return; }
+  $("skFlowBox").style.display="";
+  $("skFlowSummary").textContent="AI 组装的测试流程（★为被测模块）：\n"+
+    (testFlow.picks||[]).map((p,i)=>{
+      const k=p.type==="wait"?("等待 "+p.ms+"ms"):(p.name||p.id||"模块");
+      return (p.id===testFlow.targetId?"★ ":"  ")+(i+1)+". "+k;
+    }).join("\n")+((testFlow.reply)?"\n说明："+testFlow.reply:"");
+  const host=$("skFlowParams"); host.textContent="";
+  (testFlow.picks||[]).forEach(p=>{
+    if(p.type==="wait"||!p.id) return;
+    const pm=(p.params&&typeof p.params==="object")?p.params:{};
+    const keys=Object.keys(pm);
+    if(!keys.length) return;
+    const title=document.createElement("div"); title.className="hint";
+    title.textContent=(p.id===testFlow.targetId?"★ ":"")+(p.name||p.id)+" 的参数";
+    host.appendChild(title);
+    keys.forEach(n=>{
+      const row=document.createElement("div"); row.className="rowBtns"; row.style.margin="4px 0";
+      const lb=document.createElement("span"); lb.className="hint"; lb.textContent="{"+n+"}"; lb.style.minWidth="72px";
+      const inp=document.createElement("input"); inp.className="field";
+      inp.dataset.mid=p.id; inp.dataset.pname=n;
+      inp.value=pm[n]==null?"":String(pm[n]); inp.placeholder="填入 "+n; inp.style.flex="1";
+      row.appendChild(lb); row.appendChild(inp); host.appendChild(row);
+    });
+  });
+}
+function collectFlowParams(){
+  const out={};
+  [...$("skFlowParams").querySelectorAll("input[data-mid]")].forEach(i=>{
+    const id=i.dataset.mid; (out[id]||(out[id]={}))[i.dataset.pname]=i.value.trim();
+  });
+  return out;
+}
+$("skTestPlan").onclick=async()=>{
+  const c=collectTestSkill(); if(!c) return;
+  const btn=$("skTestPlan"); btn.disabled=true;
+  $("skTestOut").textContent="AI 正在按依赖组装测试流程…";
+  try{
+    const r=await api("POST","/api/skills/test/plan",{
+      skill:c.skill,params:c.params,goal:$("skTestGoal").value.trim()
+    },120000);
+    testFlow={picks:r.picks||[],plan:r.plan||[],targetId:r.target_id||c.skill.id,
+              skill:c.skill,reply:r.reply||""};
+    renderTestFlow();
+    $("skTestOut").textContent="组装完成 · 共 "+r.total+" 个原子步骤（含前置依赖）\n\n"+
+      renderPlan(r.plan)+"\n\n"+($("skFlowSummary").textContent||"");
+    toast("测试流程已组装");
+  }catch(e){ $("skTestOut").textContent="组装失败："+e.message; toast(e.message); }
+  finally{ btn.disabled=false; }
+};
+$("skTest").onclick=()=>{ openSkillTest(null); $("skTestBox").scrollIntoView({behavior:"smooth",block:"nearest"}); };
+function flowTestBody(live){
+  if(!testFlow){ toast("请先点「AI 组装测试流程」，按依赖补齐前置模块"); return null; }
+  const c=collectTestSkill(); if(!c) return null;
+  return {skill:c.skill,params:c.params,picks:testFlow.picks,
+          params_by_id:collectFlowParams(),live};
+}
+function rememberTest(r,live,body){
+  lastSkillTest={skill:body.skill,params:body.params,dry:!live,ok:!!r.ok,
+    error:r.ok?"":(r.results||[]).filter(x=>!x.ok).map(x=>x.error||"步骤失败").join("；"),
+    plan:r.plan||[],results:r.results||[],picks:testFlow?testFlow.picks:[],
+    target_id:testFlow?testFlow.targetId:""};
+}
+$("skTestDry").onclick=async()=>{
+  const body=flowTestBody(false); if(!body) return;
+  $("skTestOut").textContent="展开中…（含前置依赖模块）";
+  try{
+    const r=await api("POST","/api/skills/test",body);
+    rememberTest(r,false,body);
+    $("skTestOut").textContent="展开成功 · 共 "+r.total+" 步（含前置模块，与真机运行完全一致）\n\n"+
+      renderPlan(r.plan)+"\n\n"+($("skFlowSummary").textContent||"");
+    toast("展开预览完成");
+  }catch(e){
+    lastSkillTest={skill:body.skill,params:body.params,dry:true,ok:false,error:e.message,
+      plan:[],results:[],picks:testFlow?testFlow.picks:[],target_id:testFlow?testFlow.targetId:""};
+    $("skTestOut").textContent="展开失败："+e.message+"\n\n（可点「带日志让 AI 修复」让 AI 按错误改模块）";
+    toast(e.message);
+  }
+};
+$("skTestLive").onclick=async()=>{
+  const body=flowTestBody(true); if(!body) return;
+  if(!confirm("真机运行会按组装好的流程实际操作手机（含前置模块），确认继续吗？")) return;
+  $("skTestOut").textContent="执行中…（可点「停止」中断）";
+  try{
+    const r=await api("POST","/api/skills/test",body,120000);
+    rememberTest(r,true,body);
+    const lines=(r.results||[]).map(x=>{
+      const tag=x.ok?"OK":"FAIL";
+      const what=x.type==="wait"?("等待 "+x.wait_ms+"ms"):(x.action||"");
+      const why=x.stop_source?("  〔"+(x.stop_source==="flag"?"收到停止请求":x.stop_source==="device_cancel"?"设备任务被取消":x.stop_source)+"〕"):"";
+      return "["+tag+"] "+String(x.i).padStart(2,"0")+". "+(x.label||"")+"  "+what+
+        "  ("+(x.elapsed_ms||0)+"ms)"+why+(x.error?"  ← "+x.error:"");
+    });
+    $("skTestOut").textContent=(r.ok?"测试通过":"测试失败/已停止")+" · "+(r.done||0)+"/"+r.total+" 步\n\n"+
+      "展开计划（含前置模块）：\n"+renderPlan(r.plan)+"\n\n执行结果：\n"+lines.join("\n");
+    toast(r.ok?"测试通过":"测试未通过");
+  }catch(e){
+    lastSkillTest={skill:body.skill,params:body.params,dry:false,ok:false,error:e.message,
+      plan:[],results:[],picks:testFlow?testFlow.picks:[],target_id:testFlow?testFlow.targetId:""};
+    $("skTestOut").textContent="真机测试失败："+e.message; toast(e.message);
+  }
+};
+function buildSkillLog(){
+  const t=lastSkillTest||{skill:readSkillEditor(),params:{},error:"（尚未测试）"};
+  return "【模块】\n"+JSON.stringify(t.skill,null,2)+
+    "\n【参数】\n"+JSON.stringify(t.params||{},null,2)+
+    (t.picks&&t.picks.length?"\n【AI 组装的测试流程（含前置依赖）】\n"+JSON.stringify(t.picks,null,2):"")+
+    "\n【测试输出】\n"+($("skTestOut").textContent||"");
+}
+$("skCopyLog").onclick=async()=>{
+  const txt=buildSkillLog();
+  try{ await navigator.clipboard.writeText(txt); toast("日志已复制"); }
+  catch(e){ $("skTestOut").textContent=txt; toast("剪贴板不可用，已显示在输出区，可手动复制"); }
+};
+$("skRepair").onclick=async()=>{
+  if(!lastSkillTest){ toast("请先展开预览或真机测试一次"); return; }
+  const btn=$("skRepair"); btn.disabled=true; skRepairDraft=null;
+  $("skRepairBox").style.display="";
+  $("skRepairNote").textContent="AI 修复中…（模块定义 + 测试日志一起发送）";
+  $("skRepairOut").textContent="";
+  try{
+    const t=lastSkillTest;
+    const r=await api("POST","/api/skills/repair",{
+      skill:t.skill, params:t.params||{},
+      picks:t.picks||[], target_id:t.target_id||"",
+      test:{dry:t.dry,ok:t.ok,error:t.error||"",plan:t.plan||[],results:t.results||[]}
+    },120000);
+    skRepairDraft=r.skill;
+    $("skRepairNote").textContent=(r.note||"已生成修复草稿")+" · "+
+      (r.dry_ok?"展开检查通过":"展开检查未通过："+(r.dry_error||""));
+    $("skRepairOut").textContent=JSON.stringify(r.skill,null,2);
+    toast("修复草稿已生成");
+  }catch(e){
+    $("skRepairNote").textContent="修复失败："+e.message; toast(e.message);
+  }finally{ btn.disabled=false; }
+};
+$("skRepairApply").onclick=()=>{
+  if(!skRepairDraft){ toast("还没有修复草稿"); return; }
+  setSkillEditor(skRepairDraft);
+  $("skEditHint").textContent="已载入 AI 修复草稿（未保存）："+skRepairDraft.name;
+  toast("已载入编辑区，请检查后保存");
+};
+$("skTestStop").onclick=async()=>{
+  try{ await api("POST","/api/skills/test/stop",{}); toast("已请求停止"); }
+  catch(e){ toast(e.message); }
 };
 // Top-level editor init must never be able to abort the whole IIFE: any throw
 // here would skip start() and leave every page blank ("连接中…" forever).
@@ -3765,6 +4860,103 @@ function phoneRun(action, input){
   }, 30);
 }
 $("phoneRefresh").onclick=refreshPhoneStatus;
+// ---- v124 remote box bridge (ZeroTier) ------------------------------------
+async function loadBoxCfg(){
+  try{
+    const r=await api("GET","/api/box/config");
+    $("boxEnabled").checked=!!r.enabled;
+    // v140: show all candidates comma-separated; backend de-dupes on save.
+    const allUrls=Array.isArray(r.urls)&&r.urls.length ? r.urls : (r.url?[r.url]:[]);
+    $("boxUrl").value=allUrls.join(", ");
+    $("boxKey").value="";                  // never prefill the secret
+    $("boxKey").placeholder=r.has_key?"已保存密钥（留空则沿用）":"共享密钥（≥8位）";
+    const t=$("boxTarget");
+    t.textContent=r.target_ok?"盒子已就绪":"未连接";
+    t.className="badge "+(r.target_ok?"ok":"");
+    // v129: sync both status chips from the same source of truth.
+    const t2=$("boxTabTag"); if(t2) t2.textContent=r.target_ok?"已连接":"未连接";
+    const ds=$("boxDevStatus"); if(ds) ds.textContent=r.target_ok
+      ? "✓ 盒子已就绪 · "+(r.url||"")+" · 可直接执行 shell 与界面操作"
+      : "未连接：请在「本机手机」标签底部开启盒子桥接并测试连接";
+    // v125: drive the Codex-CLI DEVICE_HINT from the real bridge state.
+    window.__boxTargetOk=!!r.target_ok;
+  }catch(e){ $("boxOut").textContent="加载配置失败："+e.message; window.__boxTargetOk=false; }
+}
+$("boxSave").onclick=async()=>{
+  const urlText=$("boxUrl").value||"";
+  const urls=urlText.split(/[\s,;]+/).map(s=>s.trim()).filter(Boolean);
+  const body={enabled:$("boxEnabled").checked, urls:urls, url:urls[0]||""};
+  const k=$("boxKey").value.trim();
+  if(k) body.key=k;                        // empty => keep existing key
+  try{
+    const r=await api("POST","/api/box/config",body);
+    $("boxOut").textContent=(r.ok?"已保存。":"")+(r.target_ok?"盒子已就绪":"配置未生效，请检查开关/地址/密钥");
+    $("boxKey").value="";
+    await loadBoxCfg();
+    toast(r.target_ok?"远程盒子已接入":"配置已保存");
+  }catch(e){ $("boxOut").textContent="保存失败："+e.message; toast(e.message); }
+};
+$("boxPing").onclick=async()=>{
+  $("boxOut").textContent="测试中…";
+  try{
+    const r=await api("POST","/api/box/ping",{},20000);
+    if(r.ok){
+      const tried=(r.tried||[]).map(t=>(t.ok?"✓ ":"✗ ")+t.url).join("\n");
+      $("boxOut").textContent="连接成功 · engine="+(r.engine||"?")+" · root="+(r.root?"已授权":"未授权")
+        +" · 当前地址 "+(r.url||"")+(tried?"\n探测记录：\n"+tried:"");
+      // v140: the resolver pinned a reachable address; refresh the chip state.
+      window.__boxTargetOk=true; loadBoxCfg();
+    } else {
+      $("boxOut").textContent="连接失败："+(r.error||"未知错误");
+    }
+  }catch(e){ $("boxOut").textContent="连接失败："+e.message; }
+};
+loadBoxCfg();
+// ---- v129 dual-device console: tab switch + direct box control -----------
+$("devTabs").addEventListener("click", e=>{
+  const btn=e.target.closest("button[data-dev]"); if(!btn) return;
+  const dev=btn.getAttribute("data-dev");
+  document.querySelectorAll("#devTabs button").forEach(b=>b.classList.toggle("on", b===btn));
+  $("devPane-phone").classList.toggle("on", dev==="phone");
+  $("devPane-box").classList.toggle("on", dev==="box");
+  if(dev==="box") loadBoxCfg();
+});
+$("boxCmdRun").onclick=async()=>{
+  const cmd=$("boxCmdInput").value.trim();
+  if(!cmd){ toast("请输入命令"); return; }
+  $("boxShellOut").textContent="执行中（盒子 root）…";
+  try{
+    const r=await api("POST","/api/box/exec",{cmd:cmd});
+    let s="";
+    if(r.engine) s+="[engine] "+r.engine+"\n";
+    if(r.denied) s+="[已拦截高危命令]\n";
+    if(r.out) s+=r.out+"\n";
+    if(r.err) s+="[stderr] "+r.err+"\n";
+    if(r.truncated) s+="[输出已截断]\n";
+    if(!r.ok && !r.err) s+="执行失败\n";
+    $("boxShellOut").textContent=s.trim()||"（无输出）";
+  }catch(e){ $("boxShellOut").textContent="失败："+e.message; toast(e.message); }
+};
+$("boxCmdClear").onclick=()=>{ $("boxShellOut").textContent="（尚无输出）"; };
+document.querySelectorAll("#devPane-box .boxActGrid button").forEach(btn=>{
+  btn.onclick=async()=>{
+    const act=btn.getAttribute("data-act");
+    const args={tap:$("boxTapArg"),swipe:$("boxSwipeArg"),text:$("boxTextArg"),openapp:$("boxAppArg")};
+    const arg=args[act]?args[act].value.trim():"";
+    $("boxActionOut").textContent="执行中："+act+" "+(arg||"")+" …";
+    try{
+      const r=await api("POST","/api/box/action",{action:act,arg:arg});
+      let s=(r.ok?"✓ ":"✗ ")+act+(arg?" "+arg:"");
+      if(r.err) s+="\n"+r.err;
+      if(r.image){
+        const img=$("boxShot"); img.src="data:image/png;base64,"+r.image; img.style.display="block";
+        s+="\n截图已返回 ("+Math.round(r.image.length*0.75/1024)+" KB)";
+      }
+      $("boxActionOut").textContent=s;
+      if(!r.ok) toast(r.err||"动作失败");
+    }catch(e){ $("boxActionOut").textContent="失败："+e.message; toast(e.message); }
+  };
+});
 $("phoneOpen").onclick=()=>{
   const b=window.CXPhoneBridge;
   if(!b){ toast("仅安卓端支持"); return; }
@@ -4255,23 +5447,23 @@ async function renderGuide(){
 <h2>快速开始</h2>
 <ol>
   <li>到「设置 → 模型与 API」填入 API Key；页面默认按 DeepSeek 预填 Base URL（OpenAI：<code>https://api.deepseek.com</code>；Anthropic：<code>https://api.deepseek.com/anthropic</code>）与模型（推荐 <code>deepseek-flash</code>，即升级后的 V4.1-Flash-1017，按 Flash 计费），也可点服务商预设切换，或改填任意 OpenAI 兼容端点。</li>
-  <li>在对话页选工作模式，输入需求回车发送；顶部可看到 Token / 缓存命中率。</li>
+  <li>从桌面图标打开会先进入原生控制台，选择「手机 Web 端」进入对话；点顶栏「模式」切换工作模式，输入需求回车发送。</li>
   <li>发送前会检查 API 配置；同一时间只跑一个任务，运行中可点停止（输入框旁的 ■ 或用量条里的「■ 停」）。</li>
   <li><b>失控保护</b>：运行中的用量条会实时显示耗时 / 工具步数 / Token。单条指令若连续执行 24 步工具、累计 20 万 tok 或超过 6 分钟，会自动停止以防循环消耗；过程步骤会折叠，不再刷屏。遇到复杂任务请拆成多条消息分次执行。</li>
 </ol>
 <h2>四种工作模式（全部可自定义）</h2>
 <p>v106 起：助手模式的长期记忆与会话自动管理已<b>合并进纯对话</b>，轻量模式移除。模式通过 <code>推理强度</code> 和注入指令的多少来真实影响消耗。纯对话每轮直连 DeepSeek，携带本会话历史；Codex 模式每轮是新进程。<b>四种模式的名称、说明、推理强度、深度思考/联网/系统词开关，以及各自携带的系统词，都能在「提示词与工作模式」页自由修改</b>，改完立即生效、自动保存在本机；只有内部标识固定（后端需要它区分直连 / 技能编排 / Codex 三条执行路径）。点「恢复默认模式」可一键还原。</p>
 <ul>
-  <li><b>全能</b>：高强度推理（high）+ 深度思考 + 联网 + 系统词 —— 极致能力，Token 最高。注意：本机国内网络无法直连外网，Codex 内置的外网抓取工具不可用；需要联网请改用纯对话 + 联网搜索。</li>
+  <li><b>全能</b>：高强度推理（high）+ 深度思考 + 联网 + 系统词 —— 极致能力，Token 最高。<b>可通过 <code>cxdevice shell &lt;命令&gt;</code> 执行宿主 Android 的 shell 命令</b>（Shizuku shell 权限，非 root；单个命令 ≤4000 字符、45 秒超时、有审计日志），能读已安装应用列表等真实状态。注意：本机国内网络无法直连外网，Codex 内置的外网抓取工具不可用；需要联网请改用纯对话 + 联网搜索。</li>
   <li><b>纯对话</b>（出厂默认）：极简推理（minimal→服务端 low），直连 API，<b>已集成会话自动管理（话题/漂移/标题）+ 助手长期记忆（画像/工作记录/用户笔记）</b>，仍是每轮最省 Token 的直连路径。新会话首次发送时把助手画像冻结成一份 per-session 快照，后续轮次字节不变、不破坏缓存；老会话保持原有前缀不动。顶部的<b>深度思考 / 联网搜索</b>开关是<b>真实 API 能力</b>：深度思考启用 DeepSeek 的 <code>thinking</code>，联网搜索启用 <code>deepseek_web_search</code> 服务端联网（<b>国内网络可用</b>，回答附来源引用）；当前日期/星期/地点按 <code>latest_reminder</code> 元信息传给模型。需官方 deepseek-flash 模型。</li>
   <li class="hint" style="list-style:none;margin-left:-18px"><b>缓存稳定性</b>：会话首次开启联网搜索后，搜索工具定义会<b>在本会话内固定保留</b>，之后关闭开关只禁用实际联网（<code>tool_choice:none</code>），不再改动提示词前缀。系统词作为第一条独立 system 消息发送、历史按实际发出的内容原样回传，联网轮次的引用/工具状态也原样带回；历史思考过程不进入后续上下文。同一天的日期标记只写一次（对齐官方 chat-demo）。</li>
-  <li><b>手机控制</b>：不走 Codex，也<b>不能自由操控手机</b>；用一次轻量直连调用，从你自制的技能模块里挑一个流程、填好参数，再按白名单确定性执行（详见下节）。</li>
+  <li><b>手机控制</b>：不走 Codex，也<b>不能自由操控手机</b>；用一次轻量直连调用，从你自制的基础模块里现场组装流程、填好参数，再按白名单确定性执行（详见下节）。</li>
   <li><b>自定义</b>：逐项选择推理强度、深度思考、联网、系统词注入，<b>并可独立开关三项能力：会话自动管理、助手长期记忆、直连 API</b>（关闭直连则走 Codex CLI）——相当于把原先的助手 / 轻量能力按需组合。你还可以把它改名成任意用途（如"写周报""审合同"）并绑定专属系统词。</li>
 </ul>
-<p class="hint">模式条在对话页顶部只做快速切换；改名、改配置、选系统词都在「提示词与工作模式」页完成，选中哪个模式就编辑哪个。每个模式可携带一份系统词预设（同一份预设可被多个模式共用）；不同会话仍各自记住当前模式和思考/搜索开关。Codex 自身的内置工具定义由 CLI 管理，不由本 App 注入。</p>
+<p class="hint">四种模式已收进对话页顶栏的「模式」按钮；改名、改配置、选系统词都在「提示词与工作模式」页完成，选中哪个模式就编辑哪个。夜间模式开关在左侧「系统」分组里。每个模式可携带一份系统词预设（同一份预设可被多个模式共用）；不同会话仍各自记住当前模式和思考/搜索开关。Codex 自身的内置工具定义由 CLI 管理，不由本 App 注入。</p>
 <h2>用量与上下文审查</h2>
 <ul>
-  <li>输入框上方「工作模式」同行显示累计 Token 与缓存命中率（点它进上下文审查）；最新一轮下方有用量卡片，列出输入/缓存命中/未命中/输出，旧轮次的卡片自动收起以节省对话空间（完整数据仍可在上下文审查逐轮查看）。</li>
+  <li>每轮回答下方的「收藏」后面有一个小闪电，旁边直接显示本轮命中率；点闪电同时看到本轮与整个会话的 Token / 缓存命中统计。旧的顶部计数条和逐轮用量卡已移除，完整逐轮数据仍在「会话历史审查」。</li>
   <li>「会话历史审查」与会话管理已整合：在会话管理每行点「审查历史」，或点用量气泡进入，顶部下拉可切换要审查的会话。逐轮展示：用户输入原文、注入了哪些指令、传入的 Prompt、模型输出、推理、命令、文件变更与原始 usage；可展开、复制全部。这些记录<b>就是会话的对话历史本身</b>（同一份 <code>.cxweb/</code> 文件，密钥自动屏蔽），因此「删除本轮」会真正删掉那一轮对话、「清空本会话历史」会清空该会话全部对话（操作前自动备份，但不可撤销）。</li>
   <li><b>缓存命中如何生效</b>：DeepSeek/兼容端点只对"从第 0 个 token 起完全相同的前缀"按命中价（约 1/10）计费。纯对话模式把系统词固定为第一条消息、记忆与历史摘要冻结为快照，历史按实际发出的文本逐轮追加（含联网引用状态），仅本轮输入在末尾变化；摘要会在历史超出预算时偶尔重锚（那一轮可能不命中）。切换模式/思考/搜索开关不会改写工具定义或历史前缀。若命中率长期为 0，通常是文本太短未达缓存门槛、两次发送间隔过久缓存过期，或端点未返回缓存字段——均属正常，不会额外扣费。</li>
   <li><b>关于记录</b>：审查记录与会话历史是同一份数据，每轮对话都会自动保存，无需也无法单独关闭（旧版「记录开关」关闭后对话不落盘、重开即丢失，已移除）。若只想精简上下文而不删历史，可用「上下文压缩」；删除/清空的备份在 <code>backups/</code> 目录。</li>
@@ -4282,17 +5474,19 @@ async function renderGuide(){
 <p>未配置 API 时发送消息会被拦截并引导到设置；若检测到本地配置的接口不可达，会先提醒再决定是否继续。API Key 不会回显或进入日志。</p>
 <h2>终端与系统词注入</h2>
 <ul>
-  <li><b>终端</b>：直接在 proot 沙箱里执行 shell 命令，输出实时流式回传；长任务（如 <code>apk add</code> 拉 Java）在后台运行、不会超时，可用 ↑↓ 翻历史。工作目录锁定在当前会话，输出上限 512KB。</li>
-  <li><b>工具环境</b>：抓包 / APK 页点「探测环境」列出各工具可用或缺失，<b>缺失项默认勾选</b>，按需取消后「安装勾选」，或勾选已装工具「卸载勾选」。操作后自动重新探测刷新状态。可用工具按 Alpine v3.20 仓库实际情况选取（抓包：tcpdump、dig；APK：Java、apktool、jadx）。<b>apktool 与 jadx 的官方 jar 已内置在 APK 内</b>，安装时离线复制、无需访问 GitHub；tshark / aapt / aapt2 / apksigner 在本仓库不存在，已移除以免误导。安装会自动重试 apk 数据库锁冲突（最多 4 次，间隔 2 秒），多个安装任务在后端排队，避免「Unable to lock database」；完成后<b>以重新探测结果为准</b>，探测仍缺失会明确标红，不会只报一个退出码 0。</li>
+  <li><b>终端</b>：直接在 proot 沙箱里执行 shell 命令，输出实时流式回传；长任务（如 <code>apk add</code> 拉 Java）在后台运行、不会超时，可用 ↑↓ 翻历史。工作目录锁定在当前会话，输出上限 512KB。<b>注意这是沙箱终端，碰不到宿主 Android</b>；要读手机真实状态（应用列表、系统设置、进程）请用全能模式让 AI 执行 <code>cxdevice shell &lt;命令&gt;</code>，或在终端里敲同样的命令走 Shizuku。</li>
+  <li><b>工具环境</b>：抓包 / APK 页点「探测环境」列出各工具可用或缺失，<b>缺失项默认勾选</b>，按需取消后「安装勾选」，或勾选已装工具「卸载勾选」。操作后自动重新探测刷新状态。可用工具按 Alpine v3.20 仓库实际情况选取（抓包：tcpdump、dig；APK：Java、apktool、jadx）。<b>为减小体积，v136 起 apktool / jadx 的 jar 不再内置</b>，改为可选外挂：把 <code>apktool.jar</code> 与 <code>jadx.jar</code> 放到手机 <code>/sdcard/CodexWeb/tools/</code>，重启后自动加载、离线安装、无需访问 GitHub；未安装外挂时相关项会显示缺失提示。tshark / aapt / aapt2 / apksigner 在本仓库不存在，已移除以免误导。安装会自动重试 apk 数据库锁冲突（最多 4 次，间隔 2 秒），多个安装任务在后端排队，避免「Unable to lock database」；完成后<b>以重新探测结果为准</b>，探测仍缺失会明确标红，不会只报一个退出码 0。</li>
   <li><b>系统词注入</b>（已简化）：系统词由<b>当前工作模式直接携带</b>——在该模式配置里勾选「注入系统词」，再用「携带系统词」下拉选一份预设即可；关闭开关即不注入。取消了旧版的"全局/本会话"多选与会话绑定，逻辑更清晰。系统词作为指令前缀随消息发送，<b>所有模式（含纯对话）都支持</b>，但只有显式勾选才注入；系统词不会出现在你的消息气泡里，可在「会话历史审查」逐轮查看。预设统一在「提示词与工作模式」页左侧管理，同一份可被多个模式共用，改一处全部生效。</li>
 </ul>
 <h2>手机控制（模块 DIY + 技能编排，免 root）</h2>
-<p><b>设计变更</b>：已取消「AI 全自动操控手机」。原先多轮视觉试探既费 Token 又难中断、风险高；现在改为<b>用户自制技能模块 + AI 一次性编排、确定性执行</b>。</p>
+<p><b>设计变更</b>：已取消「AI 全自动操控手机」。原先多轮视觉试探既费 Token 又难中断、风险高；现在改为<b>基础单元模块 + 对话时现场组装流程 + 确定性执行</b>。只保存模块，不保存流程。</p>
 <ul>
   <li><b>第一步 · 授权</b>：在「工具箱 → 手机控制」页检测 Shizuku 状态并授权，勾选需要的能力（输入手势 / 应用链接 / 系统开关 / 截图）。这个页现在只用于<b>手动执行与调试</b>。</li>
-  <li><b>第二步 · 做模块</b>：在「工具箱 → 模块 DIY」页用自然语言描述一个操作（如"打开B站，点搜索框，输入关键词回车"），点「让 AI 生成草稿」，检查步骤后保存。需要运行时填写的值写成 <code>{关键词}</code> 这样的占位符。步骤只能是白名单动作（点击/滑动/输入/按键/打开应用/<b>应用内搜索</b>/网址/拨号/Wi-Fi/蓝牙/飞行模式/亮度/常亮/截图），不能写裸 shell。「应用内搜索」用 <code>appsearch</code>：填「别名/包名 + 空格 + 关键词」，例如 <code>bili {关键词}</code> 一步直达 B站搜索页（别名还有抖音、淘宝、知乎、微博、网易云音乐、京东、百度），原生层映射为固定的 Deep link / ACTION_SEARCH 意图，AI 无法拼出任意 <code>am</code> 命令。</li>
-  <li><b>第三步 · 用模块</b>：在对话里切换到「手机控制」模式，用自然语言说"打开B站搜周杰伦的歌"。编排器只从<b>已启用</b>的模块里挑选并填参，先在对话里展示编排好的流程，再逐步执行；运行中可随时点停止。它无法临时拼出新动作、不能截图、不能视觉试探。</li>
-  <li><b>为什么这样设计</b>：一次轻量直连调用完成编排（远低于原先多轮 Codex + 视觉的 28 万 Token），动作全在你审核过的模块里，行为可预期、可中断。未启用的模块不会出现在编排清单里。</li>
+  <li><b>第二步 · 做基础模块</b>：在「工具箱 → 模块 DIY」页用自然语言描述操作，点「让 AI 生成草稿」。即使你一句话描述整条流程（如"打开B站→点搜索栏→输入关键词→等结果页→点第一条"），AI 也会拆成多个<b>基础单元模块</b>草稿，检查后点「保存全部草稿」；等待只作为组装建议，不写进模块。每个模块可填<b>所属流程</b>与<b>前置流程</b>：<code>tap</code>/<code>swipe</code> 这类坐标模块必须绑定流程并声明依赖（例如"点第一条结果"依赖<b>启动B站</b>建立的流程），否则会被保存检查拒绝，也不会被编排器拿去乱用。需要运行时填写的值写成 <code>{关键词}</code> 这样的占位符。步骤只能是白名单动作（点击/滑动/输入/按键/打开应用/<b>应用内搜索</b>/网址/拨号/Wi-Fi/蓝牙/飞行模式/亮度/常亮/截图），不能写裸 shell。「应用内搜索」用 <code>appsearch</code>：填「别名/包名 + 空格 + 关键词」，例如 <code>bili {关键词}</code> 一步直达 B站搜索页（别名还有抖音、淘宝、知乎、微博、网易云音乐、京东、百度），原生层映射为固定的 Deep link / ACTION_SEARCH 意图，AI 无法拼出任意 <code>am</code> 命令。</li>
+  <li><b>第三步 · 现场组装</b>：在对话里切换到「手机控制」模式，用自然语言说"打开B站搜周杰伦的歌"。编排器每次都从<b>已启用</b>的基础模块里现场挑选、填参，并在依赖上一页结果的步骤之间插入等待（例如搜索后等结果页 1.5 秒）；<b>流程不保存</b>，下次重新组装。先在对话里展示编排好的流程，再逐步执行；运行中可随时点停止。它无法临时拼出新动作、不能截图、不能视觉试探。</li>
+  <li><b>测试要带依赖</b>：在「模块 DIY」里点「测试这个模块」后，先点「AI 组装测试流程」——AI 会从已启用模块里补齐前置（例如测「B站直接搜索」前先启动B站）并插入等待，再对整条流程做「展开预览 / 真机运行」；每个前置模块的参数都可以在流程框里改。这样测的才是模块在真实流程里的表现。</li>
+  <li><b>模块坏了怎么办</b>：测试失败后点「带日志让 AI 修复」：模块定义、测试参数、<b>AI 组装的测试流程（含前置模块）</b>、展开计划和失败步骤会一起发给 AI 生成修复草稿，检查后载入编辑区再保存，不会自动覆盖已保存模块。也可点「复制日志」手动发给别的 AI。</li>
+  <li><b>为什么这样设计</b>：一次轻量直连调用完成编排（远低于原先多轮 Codex + 视觉的 28 万 Token），动作全在你审核过的模块里，流程每次现场组装、坏了能带日志修，行为可预期、可中断。未启用的模块不会出现在编排清单里。</li>
   <li><b>排错</b>：若报未授权/超时，请安装并启动 Shizuku、在「手机控制」页完成授权并勾选对应能力；服务启动后状态仍异常时，彻底退出 CodexWeb 再重开。</li>
 </ul>
 <h2>文件与会话</h2>
@@ -4374,7 +5568,7 @@ function diagHtml(d){
 async function boot(){
   // Capture the requested route before any session logic can overwrite it.
   const initialRoute = location.hash.slice(1) || "chat";
-  renderMode(); renderUsageChip();
+  renderMode();
   try{
     const h=await api("GET","/api/health");
     $("statusDot").classList.add("on");
@@ -4407,8 +5601,16 @@ async function boot(){
   catch(e){ toast(e.message); }
   renderFavPanel(); refreshFavButtons();
   startVisibilityPolling();
+  loadBoxChatList(); startBoxChatPolling();   // v130: remote sessions (non-blocking)
   refreshBalance(true);   // account balance in sidebar footer (best-effort)
   switchTool(initialRoute);
+  // v140: entered from the console's "远程 Web 前端" card. Land on the
+  // CONNECTION page (address list + edit + test) instead of throwing the
+  // WebView straight at a possibly-dead box URL. The user picks "进入" once
+  // a candidate is reachable, so the settings are always reachable.
+  if (consoleGoto === "boxweb") {
+    setTimeout(() => switchTool("boxweb"), 300);
+  }
 }
 (async function start(){
   // Last-resort guard: if any bootstrap step throws unexpectedly, still paint
