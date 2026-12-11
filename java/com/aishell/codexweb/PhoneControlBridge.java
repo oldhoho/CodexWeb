@@ -14,12 +14,18 @@ import rikka.shizuku.Shizuku;
 import com.aishell.codexweb.IShellService;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.ServiceConnection;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.os.ResultReceiver;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JS bridge for the on-device "phone control" tool. All commands are curated
@@ -223,6 +229,94 @@ public class PhoneControlBridge {
         return execute(ctx, action, arg);
     }
 
+    // ---- v144: 识屏交给启动器的真实 OCR(无障碍截屏 + PP-OCRv5) ----
+    // 独立 CodexWeb 的 uiautomator dump 只能读控件文字,看不到视频帧/图片/Canvas。
+    // 启动器里现成的 executeOcr() 能读像素;这里用显式组件广播 + 共享 token 调用它,
+    // 结果用 ResultReceiver 点对点回传。两个 App 签名不同,无法用 signature 权限,
+    // 故以 token + 显式组件 + 不回传广播结果的方式保护。任何异常/超时都降级回
+    // 原有 dump 链路,保证「手机控制」不会因此失去响应。
+    private static final String LUMETRO_PKG = "ru.queuejw.lumetro";
+    private static final String LUMETRO_OCR_RECEIVER =
+            "ru.queuejw.lumetro.ai.OcrBridgeReceiver";
+    private static final String OCR_ACTION = "com.aishell.codexweb.action.OCR_REQUEST";
+    // 与启动器 OcrBridgeReceiver.TOKEN 保持一致。
+    private static final String OCR_TOKEN = "cx-ocr-bridge-2026";
+    private static final long OCR_TIMEOUT_MS = 20000L;
+
+    /**
+     * Ask the Lumetro launcher to run its real pixel OCR. Returns a JSON string
+     * on success, or null to signal "not available" so execute() can fall back
+     * to the uiautomator dump path. Never throws.
+     */
+    private static String ocrViaLauncher(Context app) {
+        // Launcher not installed -> don't even wait.
+        try {
+            app.getPackageManager().getPackageInfo(LUMETRO_PKG, 0);
+        } catch (Throwable notInstalled) {
+            Log.i(TAG, "ocr: launcher not installed, falling back to dump");
+            return null;
+        }
+
+        final AtomicReference<String> reply = new AtomicReference<String>(null);
+        final CountDownLatch latch = new CountDownLatch(1);
+        // Dedicated background looper: onReceiveResult must not depend on the
+        // main thread, or a JS-bridge call (main thread) would block itself on
+        // latch.await() while the callback waits for that same main thread.
+        HandlerThread replyThread = new HandlerThread("cx-ocr-reply");
+        replyThread.start();
+        ResultReceiver receiver = new ResultReceiver(new Handler(replyThread.getLooper())) {
+            @Override
+            protected void onReceiveResult(int code, Bundle data) {
+                try {
+                    if (data == null) return;
+                    boolean ok = data.getBoolean("ok", false);
+                    String out = data.getString("out", "");
+                    String err = data.getString("err", "");
+                    int count = data.getInt("count", 0);
+                    JSONObject o = new JSONObject();
+                    o.put("ok", ok);
+                    o.put("cmd", "launcher ocr (a11y screenshot + PP-OCRv5)");
+                    o.put("engine", "launcher-ocr");
+                    o.put("exit", ok ? 0 : 1);
+                    o.put("out", out);
+                    if (err != null && !err.isEmpty()) o.put("err", err);
+                    o.put("count", count);
+                    reply.set(o.toString());
+                } catch (Throwable t) {
+                    Log.w(TAG, "ocr: bad reply from launcher", t);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        };
+
+        try {
+            Intent intent = new Intent(OCR_ACTION);
+            intent.setComponent(new ComponentName(LUMETRO_PKG, LUMETRO_OCR_RECEIVER));
+            intent.putExtra("token", OCR_TOKEN);
+            intent.putExtra("receiver", receiver);
+            app.sendBroadcast(intent);
+
+            if (!latch.await(OCR_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "ocr: launcher did not reply in " + OCR_TIMEOUT_MS
+                        + "ms, falling back to dump");
+                return null;
+            }
+            String result = reply.get();
+            if (result == null) {
+                Log.w(TAG, "ocr: empty launcher reply, falling back to dump");
+                return null;
+            }
+            Log.i(TAG, "engine=launcher-ocr action=ocr");
+            return result;
+        } catch (Throwable t) {
+            Log.w(TAG, "ocr: IPC failed, falling back to dump", t);
+            return null;
+        } finally {
+            replyThread.quit();
+        }
+    }
+
     /**
      * Execute a whitelisted action from the AI device bridge. Static so the
      * backend polling thread can call it without a WebView. Uses the exact
@@ -230,6 +324,11 @@ public class PhoneControlBridge {
      * Returns a JSON object string: ok/cmd/exit/out/err or ok=false/error.
      */
     public static String execute(Context app, String action, String arg) {
+        // v144: 识屏优先走启动器的真实像素 OCR;失败/超时降级回下面的 dump 链路。
+        if ("ocr".equals(action)) {
+            String launcherResult = ocrViaLauncher(app);
+            if (launcherResult != null) return launcherResult;
+        }
         String cmd = build(action, arg == null ? "" : arg.trim());
         if (cmd == null) return fail(new JSONObject(), "不支持的操作：" + action);
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED)
@@ -238,11 +337,59 @@ public class PhoneControlBridge {
         // v122: prefer the user service (setsid process group + concurrent drain).
         // On any failure fall through to the proven newProcess path below.
         IShellService svc = obtainShellService(app);
+        String result;
         if (svc != null) {
-            String result = executeViaService(svc, cmd, action);
-            if (result != null) return result;
+            result = executeViaService(svc, cmd, action);
+            if (result != null) return finalizeOcr(result, action);
         }
-        return executeLegacy(app, cmd, action);
+        return finalizeOcr(executeLegacy(app, cmd, action), action);
+    }
+
+    /** v142: turn the raw uiautomator XML from an `ocr` run into a compact,
+     *  numbered text list for the AI. Single place to tune "important info".
+     *  Other actions pass through untouched. */
+    private static String finalizeOcr(String json, String action) {
+        if (!"ocr".equals(action)) return json;
+        try {
+            JSONObject o = new JSONObject(json);
+            String xml = o.optString("out", "");
+            String text = formatOcrText(xml);
+            o.put("out", text);
+            o.put("cmd", "uiautomator dump + text extract");
+            // The raw XML is noise for the AI; drop overflow flag from dump.
+            o.remove("truncated");
+            return o.toString();
+        } catch (Throwable t) {
+            return json;
+        }
+    }
+
+    /** Extract visible text nodes from a uiautomator XML dump. Keeps the
+     *  numbered, deduplicated, non-empty strings; this is the one spot to
+     *  refine what counts as "important info" later. */
+    private static String formatOcrText(String xml) {
+        if (xml == null || xml.isEmpty()) return "（未读取到屏幕文字）";
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<String>();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:text|content-desc)=\"([^\"]*)\"")
+                .matcher(xml);
+        while (m.find()) {
+            String s = m.group(1).trim();
+            if (s.isEmpty()) continue;
+            // uiautomator uses escaped entities; keep them readable.
+            s = s.replace("&amp;", "&").replace("&lt;", "<")
+                 .replace("&gt;", ">").replace("&quot;", "\"")
+                 .replace("&apos;", "'").replace("\\n", " ");
+            seen.add(s);
+        }
+        if (seen.isEmpty()) return "（屏幕上没有可读取的文字节点，可能是图片或 Canvas 绘制）";
+        StringBuilder b = new StringBuilder();
+        int i = 1;
+        for (String s : seen) {
+            if (b.length() > 0) b.append('\n');
+            b.append(i++).append(". ").append(s);
+        }
+        return b.toString();
     }
 
     /** Execute through the privileged user service. Returns null to signal fallback. */
@@ -513,6 +660,11 @@ public class PhoneControlBridge {
         }
         if (action.equals("screenshot")) {
             return "screencap -p /sdcard/Pictures/cxweb-shot.png";
+        }
+        if (action.equals("ocr")) {
+            // v142: screen text recognition via UI hierarchy dump (no OCR engine
+            // needed). execute() post-processes the XML into a numbered text list.
+            return "uiautomator dump /sdcard/cxweb-ocr.xml >/dev/null 2>&1; cat /sdcard/cxweb-ocr.xml";
         }
         return null;
     }

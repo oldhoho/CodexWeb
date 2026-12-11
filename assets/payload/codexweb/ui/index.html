@@ -899,7 +899,7 @@ svg{display:block;flex-shrink:0}
         <span>💰</span><span class="bBal" id="balanceVal">余额 …</span>
         <span class="bSub" id="balanceSub">DeepSeek</span>
       </div>
-      <div class="verRow">v140 · 本机 proot 运行</div>
+      <div class="verRow">v145 · 本机 proot 运行</div>
     </div>
   </aside>
   <div class="drawerMask" id="drawerMask"></div>
@@ -2284,9 +2284,23 @@ function handleEvent(name, data){
       const ok=!!data.ok, i=data.i||"?", total=data.total||"?";
       const mark=ok?"✓":"✗";
       const title=mark+" 步骤 "+i+"/"+total+" · "+(data.label||data.action||"");
-      const detail = data.error ? ("  ·  "+data.error) : "";
-      addDetails(title, "i-chev", true)
-        .textContent=(data.action||"")+(data.arg?(" "+data.arg):"")+detail;
+      // v143: show the full send/receive payload, folded. Keeps debugging
+      // visible without flooding the chat with expanded cards.
+      const sent="【发出】 "+(data.action||"")+((data.arg!=null&&data.arg!=="")?(" "+data.arg):"");
+      let recv=(ok?"【收到 · 成功】":"【收到 · 失败】");
+      if(data.engine) recv+=" engine="+data.engine;
+      if(data.exit!=null) recv+=" exit="+data.exit;
+      if(data.error) recv+="\n错误："+data.error;
+      if(data.out) recv+="\n"+data.out;
+      addDetails(title, "i-chev", true).textContent=sent+"\n"+recv;
+      break;
+    }
+    case "debug_io": {
+      // v143: full orchestrator I/O (system prompt + module catalog + raw
+      // reply) in ONE collapsible block, so the model's exact input/output is
+      // inspectable while debugging phone-control plans.
+      const pre=addDetails("🔍 编排收发详情（可展开）", "i-chev", true);
+      pre.textContent=(data.sent||"")+"\n\n────────────────\n\n"+(data.received||"");
       break;
     }
     case "start": $("tbSession").textContent = data.session || "对话中"; break;
@@ -4489,16 +4503,22 @@ async function renderSkills(){
     skills.forEach(s=>{
       const legacy=!!s.legacy||s.kind==="flow";
       const card=document.createElement("div"); card.className="skCard"+(s.enabled?"":" off");
-      const h=document.createElement("h4"); h.textContent=legacy?(s.name+"（旧流程）"):s.name;
+      const builtin=!!s.builtin;
+      const h=document.createElement("h4"); h.textContent=legacy?(s.name+"（旧流程）"):(builtin?(s.name+" 🔒内置"):s.name);
       const meta=document.createElement("div"); meta.className="skMeta";
       meta.textContent=(s.desc||"（无说明）")+"\n"+s.steps.length+" 步 · "+
-        (legacy?"不再支持，建议删除重建":(s.enabled?"已启用":"已停用"))+
+        (builtin?"系统内置，不可编辑/删除":(legacy?"不再支持，建议删除重建":(s.enabled?"已启用":"已停用")))+
         (!legacy&&((s.scope||"")||(s.requires||[]).length)?
           "\n所属流程："+(s.scope||"通用")+" · 前置："+((s.requires||[]).join("、")||"无"):"");
       card.appendChild(h); card.appendChild(meta);
       (s.params||[]).forEach(p=>{ const tag=document.createElement("span"); tag.className="skParam"; tag.textContent="{"+p+"}"; card.appendChild(tag); });
       const btns=document.createElement("div"); btns.className="rowBtns";
-      if(!legacy){
+      if(builtin){
+        // v143: built-in module -- testable only, no edit/toggle/delete.
+        const test=document.createElement("button"); test.className="btn"; test.textContent="测试";
+        test.onclick=()=>{ setSkillEditor(s); openSkillTest(s); $("view-skills").scrollIntoView({behavior:"smooth"}); };
+        btns.appendChild(test);
+      }else if(!legacy){
         const edit=document.createElement("button"); edit.className="btn"; edit.textContent="编辑";
         edit.onclick=()=>{ setSkillEditor(s); $("view-skills").scrollIntoView({behavior:"smooth"}); toast("已载入到编辑区"); };
         const test=document.createElement("button"); test.className="btn"; test.textContent="测试";
@@ -4510,10 +4530,13 @@ async function renderSkills(){
         const warn=document.createElement("span"); warn.className="hint"; warn.textContent="旧格式不可编辑";
         btns.appendChild(warn);
       }
-      const del=document.createElement("button"); del.className="btn danger"; del.textContent="删除";
-      del.onclick=async()=>{ if(!confirm("删除「"+s.name+"」？"))return;
-        try{ await api("POST","/api/skills/delete",{id:s.id}); if(skillEditingId===s.id) setSkillEditor(null); renderSkills(); toast("已删除"); }catch(e){toast(e.message);} };
-      btns.appendChild(del); card.appendChild(btns);
+      if(!builtin){
+        const del=document.createElement("button"); del.className="btn danger"; del.textContent="删除";
+        del.onclick=async()=>{ if(!confirm("删除「"+s.name+"」？"))return;
+          try{ await api("POST","/api/skills/delete",{id:s.id}); if(skillEditingId===s.id) setSkillEditor(null); renderSkills(); toast("已删除"); }catch(e){toast(e.message);} };
+        btns.appendChild(del);
+      }
+      card.appendChild(btns);
       host.appendChild(card);
     });
   }catch(e){ $("skList").textContent=e.message; }

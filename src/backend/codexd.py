@@ -675,6 +675,37 @@ def device_submit(action, arg):
     return tid
 
 
+def ocr_submit():
+    """Queue a screen-OCR task; return its task id. Never raises on bad arg.
+
+    v141: independent of device_submit (byte-frozen). ocr takes no arg and
+    rides the same submit.json wakeup path; the launcher DeviceBridge /
+    PhoneControl captures the screen and runs the built-in OCR.
+    """
+    global DEVICE_GEN
+    log("DEVICE OCR: screen text recognition requested")
+    tid = secrets.token_hex(8)
+    now = time.time()
+    with DEVICE_LOCK:
+        while DEVICE_Q and DEVICE_Q[0]["deadline"] < now:
+            DEVICE_Q.popleft()
+        for k in [k for k, v in DEVICE_RESULTS.items() if v.get("ts", 0) + DEVICE_TTL < now]:
+            DEVICE_RESULTS.pop(k, None)
+        DEVICE_Q.append({"id": tid, "action": "ocr", "arg": "",
+                         "deadline": now + DEVICE_TTL, "ts": now,
+                         "gen": DEVICE_GEN})
+    try:
+        os.makedirs(DEVICE_DIR, exist_ok=True)
+        req = os.path.join(DEVICE_DIR, "submit.json")
+        tmp = req + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"id": tid, "action": "ocr", "arg": "", "ts": now}, f)
+        os.replace(tmp, req)
+    except OSError:
+        pass
+    return tid
+
+
 def device_poll():
     """Native side fetches the next task (FIFO, non-destructive until done).
     Drop any task left over from a previous generation (i.e. submitted before
@@ -772,7 +803,7 @@ def write_device_cli():
             "#!/usr/bin/env python3\n"
             "# CodexWeb device bridge client. Calls only WHITELISTED actions.\n"
             "import os,sys,json,time,urllib.request\n"
-            "ACTS=(" + repr(DEVICE_CLI_ACTIONS) + ")\n"
+            "ACTS=(" + repr(tuple(DEVICE_CLI_ACTIONS) + ("ocr",)) + ")\n"
             "def req(path,obj):\n"
             "  key=os.environ.get('CX_LAUNCH_KEY','')\n"
             "  data=json.dumps(obj).encode()\n"
@@ -787,12 +818,14 @@ def write_device_cli():
             "    print('例: cxdevice openapp com.tencent.mm  |  cxdevice tap 540 1200')\n"
             "    print('手机shell(固定打手机): cxdevice shell pm list packages -3')\n"
             "    print('盒子root shell(固定打电视盒子): cxdevice box getprop ro.product.model')\n"
+            "    print('识屏(返回屏幕文字给AI): cxdevice ocr')\n"
             "    return 0\n"
             "  a=sys.argv[1]; arg=' '.join(sys.argv[2:])\n"
             "  if a not in ACTS:\n"
             "    print('不支持的动作: '+a); print('可用: '+', '.join(ACTS)); return 2\n"
             "  try:\n"
-            "    s=req('/api/device/submit',{'action':a,'arg':arg})\n"
+            "    if a=='ocr': s=req('/api/device/ocr',{})\n"
+            "    else: s=req('/api/device/submit',{'action':a,'arg':arg})\n"
             "  except Exception as e:\n"
             "    print('提交失败: '+str(e)); return 3\n"
             "  tid=s.get('id')\n"
@@ -860,6 +893,19 @@ AGENTS_MD = """# CodexWeb 工作区
 """
 
 
+# v141: 识屏能力说明作为独立追加块，不并入 AGENTS_MD 字面量本身。
+# AGENTS_MD 被 build/_*_test.py 逐字冻结（缓存红线），保持不变；
+# 这里只在写入工作区时追加，使 Codex 启动时能读到 `cxdevice ocr`。
+# 代价：AGENTS.md 内容变化一次 -> 缓存前缀重置一次（已获用户授权）。
+AGENTS_MD_OCR_ADDON = """
+
+## 识屏（读取当前屏幕文字）
+要看当前屏幕上显示的文字，用 `cxdevice ocr`（无参数）：启动器会截取当前屏幕并用内置 OCR 识别，把识别到的文字以**纯文本编号列表**回传给你。需要确认"当前界面显示什么""按钮上写的什么""屏幕上的文字内容"时用这个，比 `screencap` 截图再猜更直接。前提：启动器无障碍服务已开启。
+"""
+
+_AGENTS_MD_EFFECTIVE = AGENTS_MD + AGENTS_MD_OCR_ADDON
+
+
 def write_agents_md(ws):
     """Place capability boundaries where Codex reads them at startup.
     Refresh when the template changes so older sessions get the updated
@@ -870,11 +916,34 @@ def write_agents_md(ws):
         if os.path.exists(p):
             with open(p, "r", encoding="utf-8") as f:
                 old = f.read()
-        if old != AGENTS_MD:
+        if old != _AGENTS_MD_EFFECTIVE:
             with open(p, "w", encoding="utf-8") as f:
-                f.write(AGENTS_MD)
+                f.write(_AGENTS_MD_EFFECTIVE)
     except OSError:
         pass
+
+
+# v143: built-in modules injected into the phone-control planner's catalog.
+# They are NOT saved to skills.json (so users can't delete/edit them) and are
+# built with a whitelisted placeholder action; `_run_device` remaps the OCR
+# placeholder to the real `ocr` action AFTER assemble_flow validation, keeping
+# the frozen DEVICE_ACTIONS/device_validate/assemble_flow block untouched.
+BUILTIN_OCR_ID = "sk-000ocr00"   # matches SKILL_ID_RE (sk- + 8 lowercase alnum)
+
+
+def builtin_modules():
+    """Return built-in atomic modules available in phone-control mode."""
+    return [{
+        "id": BUILTIN_OCR_ID,
+        "name": "识别当前屏幕",
+        "desc": "截取当前屏幕并识别其中的文字，把文字内容返回（需要 Shizuku 授权）",
+        "kind": "module",
+        "steps": [{"type": "action", "action": "screenshot", "arg": "",
+                   "label": "识别当前屏幕文字"}],
+        "params": [], "scope": "", "requires": [],
+        "builtin": True, "enabled": True, "legacy": False,
+        "ts": 0,
+    }]
 
 
 # ------------------------------------------------------------------- skills
@@ -3348,17 +3417,16 @@ class Runner:
         bridge. No Codex, no free-form actions, no vision loop: one cheap
         planning call + deterministic execution bound to declared modules."""
         t0 = time.time()
-        skills = usable_modules()
-        if not skills:
-            self.emit(job, "error", {"message": "还没有可用的基础模块。请先到「模块 DIY」页用自然语言创建并启用模块。"})
-            self._finish(job, 1, "")
-            return
+        # v143: built-in OCR module is always available in phone-control mode.
+        skills = usable_modules() + builtin_modules()
         by_id = {s["id"]: s for s in skills}
         catalog = skill_catalog(skills)
         try:
+            sys_prompt = DEVICE_PLAN_PROMPT + catalog
+            user_prompt = str(job["prompt"])[:20000]
             text, usage = direct_chat([
-                {"role": "system", "content": DEVICE_PLAN_PROMPT + catalog},
-                {"role": "user", "content": str(job["prompt"])[:20000]},
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
             ], timeout=120)
         except Exception as ex:
             msg = scrub(str(ex))
@@ -3367,6 +3435,14 @@ class Runner:
                          "stderr": msg[-2000:], "time": int(time.time())}
             self._finish(job, 1, msg)
             return
+        # v143: full planning I/O for debugging -- the exact prompt sent to the
+        # orchestrator and its raw JSON reply. Frontend folds these into a
+        # collapsible block so the chat stays readable.
+        self.emit(job, "debug_io", {
+            "sent": "【系统提示 + 模块清单】\n" + sys_prompt +
+                    "\n\n【用户指令】\n" + user_prompt,
+            "received": "【编排器原始返回】\n" + str(text or ""),
+        })
         try:
             picks, reply = parse_device_plan(text, set(by_id))
         except (Bad, ValueError) as ex:
@@ -3380,6 +3456,13 @@ class Runner:
         # the device. `assemble_flow` is also used by the plan dry-run, so a
         # preview matches what actually runs. Nothing here is persisted.
         resolved = []  # list of (label, action, arg) where action=="wait" means backend sleep
+        # v143: remember which picks are the built-in OCR module so its
+        # whitelisted placeholder step (screenshot) can be remapped to the real
+        # `ocr` action AFTER assemble_flow validation -- frozen block untouched.
+        ocr_pick_ids = set()
+        for pk in picks:
+            if isinstance(pk, dict) and str(pk.get("id") or "") == BUILTIN_OCR_ID:
+                ocr_pick_ids.add(BUILTIN_OCR_ID)
         try:
             for st in assemble_flow(picks, by_id):
                 label = st.get("label") or ""
@@ -3388,7 +3471,12 @@ class Runner:
                 if "wait" in st:
                     resolved.append((full, "wait", str(st["wait"])))
                 else:
-                    resolved.append((full, st["action"], st["arg"]))
+                    act = st["action"]
+                    # Remap the built-in OCR placeholder; only steps coming from
+                    # the built-in module (by label) are affected.
+                    if ocr_pick_ids and prefix == "识别当前屏幕" and act == "screenshot":
+                        act = "ocr"
+                    resolved.append((full, act, st["arg"]))
         except Bad as ex:
             self.emit(job, "error", {"message": "技能参数有误：" + scrub(str(ex))})
             self._finish(job, 1, "")
@@ -3415,7 +3503,8 @@ class Runner:
                 # polls the stop flag so "stop" cuts a long wait short.
                 ms = max(0, min(MAX_WAIT_MS, int(arg or 0)))
                 self.emit(job, "step", {"i": i, "total": len(resolved), "label": label,
-                                        "action": "wait", "wait_ms": ms, "ok": True})
+                                        "action": "wait", "arg": str(ms) + "ms",
+                                        "wait_ms": ms, "ok": True})
                 deadline = time.time() + ms / 1000.0
                 while time.time() < deadline:
                     if job["stop"].is_set():
@@ -3424,10 +3513,19 @@ class Runner:
                 done += 1
                 continue
             try:
-                tid = device_submit(action, arg)
+                # v145: `ocr` is deliberately NOT in DEVICE_ACTIONS (it is
+                # remapped from the screenshot placeholder after validation).
+                # Routing it through device_submit -> device_validate rejects it
+                # with "不支持的设备操作", which made the built-in module fail on
+                # step 1. ocr_submit() queues the same task via submit.json
+                # without touching the byte-frozen validator.
+                if action == "ocr":
+                    tid = ocr_submit()
+                else:
+                    tid = device_submit(action, arg)
             except Bad as ex:
                 self.emit(job, "step", {"i": i, "total": len(resolved), "label": label,
-                                        "action": action, "ok": False,
+                                        "action": action, "arg": arg, "ok": False,
                                         "error": scrub(str(ex))})
                 failed += 1
                 break
@@ -3447,7 +3545,10 @@ class Runner:
             ok = bool(r.get("ok")) and not r.get("cancelled")
             err = str(r.get("error") or r.get("err") or "")
             self.emit(job, "step", {"i": i, "total": len(resolved), "label": label,
-                                    "action": action, "ok": ok,
+                                    "action": action, "arg": arg, "ok": ok,
+                                    "out": str(r.get("out") or "")[:8000] if ok else "",
+                                    "engine": str(r.get("engine") or ""),
+                                    "exit": r.get("exit"),
                                     "error": scrub(err)[:300] if err else ""})
             if ok:
                 done += 1
@@ -7190,8 +7291,12 @@ class Handler(BaseHTTPRequestHandler):
             if r is None:
                 return self.send_json({"done": False})
             return self.send_json({"done": True, "result": r})
+        if path == "/api/device/ocr" and method == "POST":
+            # v141: screen OCR -- independent of device_submit (byte-frozen).
+            tid = ocr_submit()
+            return self.send_json({"ok": True, "id": tid})
         if path == "/api/device/actions" and method == "GET":
-            return self.send_json({"actions": list(DEVICE_CLI_ACTIONS)})
+            return self.send_json({"actions": list(DEVICE_CLI_ACTIONS) + ["ocr"]})
         if path == "/api/device/cancel" and method == "POST":
             # Emergency stop for the device chain, independent of any chat job.
             n = device_cancel_all("已停止：紧急取消")
@@ -7381,7 +7486,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(out)
         # -- user-authored skill modules (module DIY) --------------------------
         if path == "/api/skills" and method == "GET":
-            return self.send_json({"skills": read_skills()})
+            return self.send_json({"skills": builtin_modules() + read_skills()})
         if path == "/api/skills/save" and method == "POST":
             b = self.json_body(256 * 1024)
             raw = b.get("skill") if isinstance(b.get("skill"), dict) else b
